@@ -940,12 +940,7 @@
         "multi": true,
         "name": "device",
         "options": [],
-        "query": {
-          "queryText": "SELECT device_label AS __text, device_id AS __value FROM devices ORDER BY last_seen_ms DESC;",
-          "queryType": "table",
-          "rawQueryText": "SELECT device_label AS __text, device_id AS __value FROM devices ORDER BY last_seen_ms DESC;",
-          "timeColumns": []
-        },
+        "query": "SELECT device_label AS __text, device_id AS __value FROM devices ORDER BY last_seen_ms DESC;",
         "refresh": 1,
         "regex": "",
         "skipUrlSync": false,
