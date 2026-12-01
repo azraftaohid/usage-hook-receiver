@@ -1,0 +1,995 @@
+{
+  "__inputs": [
+    {
+      "name": "DS_USAGE_HOOK_SQLITE",
+      "label": "Usage Hook SQLite",
+      "description": "SQLite data source (frser-sqlite-datasource) pointing to usage-hook.db",
+      "type": "datasource",
+      "pluginId": "frser-sqlite-datasource",
+      "pluginName": "SQLite"
+    }
+  ],
+  "__elements": {},
+  "__requires": [
+    {
+      "type": "grafana",
+      "id": "grafana",
+      "name": "Grafana",
+      "version": "10.0.0"
+    },
+    {
+      "type": "datasource",
+      "id": "frser-sqlite-datasource",
+      "name": "SQLite",
+      "version": "3.0.0"
+    },
+    {
+      "type": "panel",
+      "id": "stat",
+      "name": "Stat",
+      "version": ""
+    },
+    {
+      "type": "panel",
+      "id": "timeseries",
+      "name": "Time series",
+      "version": ""
+    },
+    {
+      "type": "panel",
+      "id": "bargauge",
+      "name": "Bar gauge",
+      "version": ""
+    },
+    {
+      "type": "panel",
+      "id": "table",
+      "name": "Table",
+      "version": ""
+    }
+  ],
+  "annotations": {
+    "list": [
+      {
+        "builtIn": 1,
+        "datasource": {
+          "type": "grafana",
+          "uid": "-- Grafana --"
+        },
+        "enable": true,
+        "hide": true,
+        "iconColor": "rgba(0, 211, 255, 1)",
+        "name": "Annotations & Alerts",
+        "type": "dashboard"
+      }
+    ]
+  },
+  "description": "Android screen-time, app usage, unlocks, and webhook sync health collected by Usage Hook Receiver.",
+  "editable": true,
+  "fiscalYearStartMonth": 0,
+  "graphTooltip": 1,
+  "id": null,
+  "links": [],
+  "liveNow": false,
+  "panels": [
+    {
+      "collapsed": false,
+      "gridPos": { "h": 1, "w": 24, "x": 0, "y": 0 },
+      "id": 100,
+      "panels": [],
+      "title": "Overview",
+      "type": "row"
+    },
+    {
+      "datasource": {
+        "type": "frser-sqlite-datasource",
+        "uid": "${DS_USAGE_HOOK_SQLITE}"
+      },
+      "description": "Total foreground app time across selected device(s) in the selected time range.",
+      "fieldConfig": {
+        "defaults": {
+          "color": { "mode": "thresholds" },
+          "mappings": [],
+          "thresholds": {
+            "mode": "absolute",
+            "steps": [{ "color": "blue", "value": null }]
+          },
+          "unit": "dtdurations"
+        },
+        "overrides": []
+      },
+      "gridPos": { "h": 4, "w": 4, "x": 0, "y": 1 },
+      "id": 1,
+      "options": {
+        "colorMode": "value",
+        "graphMode": "none",
+        "justifyMode": "auto",
+        "orientation": "auto",
+        "reduceOptions": {
+          "calcs": ["lastNotNull"],
+          "fields": "",
+          "values": false
+        },
+        "textMode": "auto"
+      },
+      "targets": [
+        {
+          "datasource": {
+            "type": "frser-sqlite-datasource",
+            "uid": "${DS_USAGE_HOOK_SQLITE}"
+          },
+          "queryText": "SELECT ROUND(COALESCE(SUM(app_foreground_ms), 0) / 1000.0, 0) AS total_foreground_sec\nFROM v_daily_usage\nWHERE device_id IN (${device:sqlstring})\n  AND window_start_epoch_ms >= ${__from}\n  AND window_start_epoch_ms <= ${__to};",
+          "queryType": "table",
+          "rawQueryText": "SELECT ROUND(COALESCE(SUM(app_foreground_ms), 0) / 1000.0, 0) AS total_foreground_sec\nFROM v_daily_usage\nWHERE device_id IN (${device:sqlstring})\n  AND window_start_epoch_ms >= ${__from}\n  AND window_start_epoch_ms <= ${__to};",
+          "refId": "A",
+          "timeColumns": []
+        }
+      ],
+      "title": "Total App Foreground",
+      "type": "stat"
+    },
+    {
+      "datasource": {
+        "type": "frser-sqlite-datasource",
+        "uid": "${DS_USAGE_HOOK_SQLITE}"
+      },
+      "description": "Average daily app foreground duration across tracked days in range.",
+      "fieldConfig": {
+        "defaults": {
+          "color": { "mode": "thresholds" },
+          "mappings": [],
+          "thresholds": {
+            "mode": "absolute",
+            "steps": [
+              { "color": "green", "value": null },
+              { "color": "yellow", "value": 14400 },
+              { "color": "red", "value": 25200 }
+            ]
+          },
+          "unit": "dtdurations"
+        },
+        "overrides": []
+      },
+      "gridPos": { "h": 4, "w": 4, "x": 4, "y": 1 },
+      "id": 2,
+      "options": {
+        "colorMode": "value",
+        "graphMode": "none",
+        "justifyMode": "auto",
+        "orientation": "auto",
+        "reduceOptions": {
+          "calcs": ["lastNotNull"],
+          "fields": "",
+          "values": false
+        },
+        "textMode": "auto"
+      },
+      "targets": [
+        {
+          "datasource": {
+            "type": "frser-sqlite-datasource",
+            "uid": "${DS_USAGE_HOOK_SQLITE}"
+          },
+          "queryText": "SELECT ROUND(COALESCE(AVG(day_fg_ms), 0) / 1000.0, 0) AS avg_daily_foreground_sec\nFROM (\n  SELECT date, SUM(app_foreground_ms) AS day_fg_ms\n  FROM v_daily_usage\n  WHERE device_id IN (${device:sqlstring})\n    AND window_start_epoch_ms >= ${__from}\n    AND window_start_epoch_ms <= ${__to}\n  GROUP BY date\n);",
+          "queryType": "table",
+          "rawQueryText": "SELECT ROUND(COALESCE(AVG(day_fg_ms), 0) / 1000.0, 0) AS avg_daily_foreground_sec\nFROM (\n  SELECT date, SUM(app_foreground_ms) AS day_fg_ms\n  FROM v_daily_usage\n  WHERE device_id IN (${device:sqlstring})\n    AND window_start_epoch_ms >= ${__from}\n    AND window_start_epoch_ms <= ${__to}\n  GROUP BY date\n);",
+          "refId": "A",
+          "timeColumns": []
+        }
+      ],
+      "title": "Daily Avg Foreground",
+      "type": "stat"
+    },
+    {
+      "datasource": {
+        "type": "frser-sqlite-datasource",
+        "uid": "${DS_USAGE_HOOK_SQLITE}"
+      },
+      "description": "Average daily screen-on time computed strictly from 'events' days (excludes daily_stats fallback days).",
+      "fieldConfig": {
+        "defaults": {
+          "color": { "mode": "thresholds" },
+          "mappings": [],
+          "noValue": "N/A",
+          "thresholds": {
+            "mode": "absolute",
+            "steps": [
+              { "color": "green", "value": null },
+              { "color": "yellow", "value": 18000 },
+              { "color": "red", "value": 28800 }
+            ]
+          },
+          "unit": "dtdurations"
+        },
+        "overrides": []
+      },
+      "gridPos": { "h": 4, "w": 4, "x": 8, "y": 1 },
+      "id": 3,
+      "options": {
+        "colorMode": "value",
+        "graphMode": "none",
+        "justifyMode": "auto",
+        "orientation": "auto",
+        "reduceOptions": {
+          "calcs": ["lastNotNull"],
+          "fields": "",
+          "values": false
+        },
+        "textMode": "auto"
+      },
+      "targets": [
+        {
+          "datasource": {
+            "type": "frser-sqlite-datasource",
+            "uid": "${DS_USAGE_HOOK_SQLITE}"
+          },
+          "queryText": "SELECT ROUND(AVG(day_screen_ms) / 1000.0, 0) AS avg_daily_screen_on_sec\nFROM (\n  SELECT date, SUM(screen_on_ms) AS day_screen_ms\n  FROM v_daily_usage\n  WHERE device_id IN (${device:sqlstring})\n    AND window_start_epoch_ms >= ${__from}\n    AND window_start_epoch_ms <= ${__to}\n    AND screen_on_ms IS NOT NULL\n  GROUP BY date\n);",
+          "queryType": "table",
+          "rawQueryText": "SELECT ROUND(AVG(day_screen_ms) / 1000.0, 0) AS avg_daily_screen_on_sec\nFROM (\n  SELECT date, SUM(screen_on_ms) AS day_screen_ms\n  FROM v_daily_usage\n  WHERE device_id IN (${device:sqlstring})\n    AND window_start_epoch_ms >= ${__from}\n    AND window_start_epoch_ms <= ${__to}\n    AND screen_on_ms IS NOT NULL\n  GROUP BY date\n);",
+          "refId": "A",
+          "timeColumns": []
+        }
+      ],
+      "title": "Daily Avg Screen-On (Events)",
+      "type": "stat"
+    },
+    {
+      "datasource": {
+        "type": "frser-sqlite-datasource",
+        "uid": "${DS_USAGE_HOOK_SQLITE}"
+      },
+      "description": "Average daily unlock count computed strictly from 'events' days (excludes daily_stats fallback days).",
+      "fieldConfig": {
+        "defaults": {
+          "color": { "mode": "thresholds" },
+          "decimals": 1,
+          "mappings": [],
+          "noValue": "N/A",
+          "thresholds": {
+            "mode": "absolute",
+            "steps": [
+              { "color": "green", "value": null },
+              { "color": "yellow", "value": 60 },
+              { "color": "red", "value": 100 }
+            ]
+          },
+          "unit": "none"
+        },
+        "overrides": []
+      },
+      "gridPos": { "h": 4, "w": 4, "x": 12, "y": 1 },
+      "id": 4,
+      "options": {
+        "colorMode": "value",
+        "graphMode": "none",
+        "justifyMode": "auto",
+        "orientation": "auto",
+        "reduceOptions": {
+          "calcs": ["lastNotNull"],
+          "fields": "",
+          "values": false
+        },
+        "textMode": "auto"
+      },
+      "targets": [
+        {
+          "datasource": {
+            "type": "frser-sqlite-datasource",
+            "uid": "${DS_USAGE_HOOK_SQLITE}"
+          },
+          "queryText": "SELECT ROUND(AVG(day_unlocks), 1) AS avg_daily_unlocks\nFROM (\n  SELECT date, SUM(unlock_count) AS day_unlocks\n  FROM v_daily_usage\n  WHERE device_id IN (${device:sqlstring})\n    AND window_start_epoch_ms >= ${__from}\n    AND window_start_epoch_ms <= ${__to}\n    AND unlock_count IS NOT NULL\n  GROUP BY date\n);",
+          "queryType": "table",
+          "rawQueryText": "SELECT ROUND(AVG(day_unlocks), 1) AS avg_daily_unlocks\nFROM (\n  SELECT date, SUM(unlock_count) AS day_unlocks\n  FROM v_daily_usage\n  WHERE device_id IN (${device:sqlstring})\n    AND window_start_epoch_ms >= ${__from}\n    AND window_start_epoch_ms <= ${__to}\n    AND unlock_count IS NOT NULL\n  GROUP BY date\n);",
+          "refId": "A",
+          "timeColumns": []
+        }
+      ],
+      "title": "Daily Avg Unlocks (Events)",
+      "type": "stat"
+    },
+    {
+      "datasource": {
+        "type": "frser-sqlite-datasource",
+        "uid": "${DS_USAGE_HOOK_SQLITE}"
+      },
+      "description": "Number of distinct calendar days with recorded usage in the selected time range.",
+      "fieldConfig": {
+        "defaults": {
+          "color": { "mode": "thresholds" },
+          "decimals": 0,
+          "mappings": [],
+          "thresholds": {
+            "mode": "absolute",
+            "steps": [{ "color": "purple", "value": null }]
+          },
+          "unit": "none"
+        },
+        "overrides": []
+      },
+      "gridPos": { "h": 4, "w": 4, "x": 16, "y": 1 },
+      "id": 5,
+      "options": {
+        "colorMode": "value",
+        "graphMode": "none",
+        "justifyMode": "auto",
+        "orientation": "auto",
+        "reduceOptions": {
+          "calcs": ["lastNotNull"],
+          "fields": "",
+          "values": false
+        },
+        "textMode": "auto"
+      },
+      "targets": [
+        {
+          "datasource": {
+            "type": "frser-sqlite-datasource",
+            "uid": "${DS_USAGE_HOOK_SQLITE}"
+          },
+          "queryText": "SELECT COUNT(DISTINCT date) AS tracked_days\nFROM v_daily_usage\nWHERE device_id IN (${device:sqlstring})\n  AND window_start_epoch_ms >= ${__from}\n  AND window_start_epoch_ms <= ${__to};",
+          "queryType": "table",
+          "rawQueryText": "SELECT COUNT(DISTINCT date) AS tracked_days\nFROM v_daily_usage\nWHERE device_id IN (${device:sqlstring})\n  AND window_start_epoch_ms >= ${__from}\n  AND window_start_epoch_ms <= ${__to};",
+          "refId": "A",
+          "timeColumns": []
+        }
+      ],
+      "title": "Tracked Days",
+      "type": "stat"
+    },
+    {
+      "datasource": {
+        "type": "frser-sqlite-datasource",
+        "uid": "${DS_USAGE_HOOK_SQLITE}"
+      },
+      "description": "Elapsed time since the most recent webhook delivery from the selected device(s).",
+      "fieldConfig": {
+        "defaults": {
+          "color": { "mode": "thresholds" },
+          "mappings": [],
+          "noValue": "Never",
+          "thresholds": {
+            "mode": "absolute",
+            "steps": [
+              { "color": "green", "value": null },
+              { "color": "yellow", "value": 43200 },
+              { "color": "red", "value": 129600 }
+            ]
+          },
+          "unit": "s"
+        },
+        "overrides": []
+      },
+      "gridPos": { "h": 4, "w": 4, "x": 20, "y": 1 },
+      "id": 6,
+      "options": {
+        "colorMode": "value",
+        "graphMode": "none",
+        "justifyMode": "auto",
+        "orientation": "auto",
+        "reduceOptions": {
+          "calcs": ["lastNotNull"],
+          "fields": "",
+          "values": false
+        },
+        "textMode": "auto"
+      },
+      "targets": [
+        {
+          "datasource": {
+            "type": "frser-sqlite-datasource",
+            "uid": "${DS_USAGE_HOOK_SQLITE}"
+          },
+          "queryText": "SELECT MAX(0, CAST(strftime('%s', 'now') AS INTEGER) - MAX(last_received_sec)) AS sync_age_sec\nFROM v_device_sync_status\nWHERE device_id IN (${device:sqlstring});",
+          "queryType": "table",
+          "rawQueryText": "SELECT MAX(0, CAST(strftime('%s', 'now') AS INTEGER) - MAX(last_received_sec)) AS sync_age_sec\nFROM v_device_sync_status\nWHERE device_id IN (${device:sqlstring});",
+          "refId": "A",
+          "timeColumns": []
+        }
+      ],
+      "title": "Latest Sync Age",
+      "type": "stat"
+    },
+    {
+      "collapsed": false,
+      "gridPos": { "h": 1, "w": 24, "x": 0, "y": 5 },
+      "id": 101,
+      "panels": [],
+      "title": "Daily Usage Trends",
+      "type": "row"
+    },
+    {
+      "datasource": {
+        "type": "frser-sqlite-datasource",
+        "uid": "${DS_USAGE_HOOK_SQLITE}"
+      },
+      "description": "Daily app foreground time vs. interactive screen-on time. Screen-On is NULL on daily_stats backfill days.",
+      "fieldConfig": {
+        "defaults": {
+          "color": { "mode": "palette-classic" },
+          "custom": {
+            "axisCenteredZero": false,
+            "axisColorMode": "text",
+            "axisLabel": "Duration",
+            "axisPlacement": "auto",
+            "barAlignment": 0,
+            "drawStyle": "bars",
+            "fillOpacity": 75,
+            "gradientMode": "none",
+            "hideFrom": { "legend": false, "tooltip": false, "viz": false },
+            "lineInterpolation": "linear",
+            "lineWidth": 1,
+            "pointSize": 5,
+            "scaleDistribution": { "type": "linear" },
+            "showPoints": "never",
+            "spanNulls": false,
+            "stacking": { "group": "A", "mode": "none" },
+            "thresholdsStyle": { "mode": "off" }
+          },
+          "mappings": [],
+          "min": 0,
+          "unit": "m"
+        },
+        "overrides": []
+      },
+      "gridPos": { "h": 9, "w": 12, "x": 0, "y": 6 },
+      "id": 7,
+      "options": {
+        "legend": {
+          "calcs": ["mean", "max", "sum"],
+          "displayMode": "table",
+          "placement": "bottom",
+          "showLegend": true
+        },
+        "tooltip": { "mode": "multi", "sort": "desc" }
+      },
+      "targets": [
+        {
+          "datasource": {
+            "type": "frser-sqlite-datasource",
+            "uid": "${DS_USAGE_HOOK_SQLITE}"
+          },
+          "queryText": "SELECT\n  MIN(time_sec) AS time,\n  ROUND(SUM(app_foreground_ms) / 60000.0, 2) AS \"App Foreground\",\n  CASE\n    WHEN COUNT(screen_on_ms) > 0 THEN ROUND(SUM(screen_on_ms) / 60000.0, 2)\n    ELSE NULL\n  END AS \"Screen On\"\nFROM v_daily_usage\nWHERE device_id IN (${device:sqlstring})\n  AND window_start_epoch_ms >= ${__from}\n  AND window_start_epoch_ms <= ${__to}\nGROUP BY date\nORDER BY time ASC;",
+          "queryType": "table",
+          "rawQueryText": "SELECT\n  MIN(time_sec) AS time,\n  ROUND(SUM(app_foreground_ms) / 60000.0, 2) AS \"App Foreground\",\n  CASE\n    WHEN COUNT(screen_on_ms) > 0 THEN ROUND(SUM(screen_on_ms) / 60000.0, 2)\n    ELSE NULL\n  END AS \"Screen On\"\nFROM v_daily_usage\nWHERE device_id IN (${device:sqlstring})\n  AND window_start_epoch_ms >= ${__from}\n  AND window_start_epoch_ms <= ${__to}\nGROUP BY date\nORDER BY time ASC;",
+          "refId": "A",
+          "timeColumns": ["time"]
+        }
+      ],
+      "title": "Daily Screen Time (Foreground vs. Screen-On)",
+      "type": "timeseries"
+    },
+    {
+      "datasource": {
+        "type": "frser-sqlite-datasource",
+        "uid": "${DS_USAGE_HOOK_SQLITE}"
+      },
+      "description": "Daily unlock and screen-on event counts (populated from 'events' days only).",
+      "fieldConfig": {
+        "defaults": {
+          "color": { "mode": "palette-classic" },
+          "custom": {
+            "axisCenteredZero": false,
+            "axisColorMode": "text",
+            "axisLabel": "Count",
+            "axisPlacement": "auto",
+            "barAlignment": 0,
+            "drawStyle": "bars",
+            "fillOpacity": 75,
+            "gradientMode": "none",
+            "hideFrom": { "legend": false, "tooltip": false, "viz": false },
+            "lineInterpolation": "linear",
+            "lineWidth": 1,
+            "pointSize": 5,
+            "scaleDistribution": { "type": "linear" },
+            "showPoints": "never",
+            "spanNulls": false,
+            "stacking": { "group": "A", "mode": "none" },
+            "thresholdsStyle": { "mode": "off" }
+          },
+          "decimals": 0,
+          "mappings": [],
+          "min": 0,
+          "unit": "none"
+        },
+        "overrides": []
+      },
+      "gridPos": { "h": 9, "w": 12, "x": 12, "y": 6 },
+      "id": 8,
+      "options": {
+        "legend": {
+          "calcs": ["mean", "max", "sum"],
+          "displayMode": "table",
+          "placement": "bottom",
+          "showLegend": true
+        },
+        "tooltip": { "mode": "multi", "sort": "desc" }
+      },
+      "targets": [
+        {
+          "datasource": {
+            "type": "frser-sqlite-datasource",
+            "uid": "${DS_USAGE_HOOK_SQLITE}"
+          },
+          "queryText": "SELECT\n  MIN(time_sec) AS time,\n  SUM(unlock_count) AS \"Unlocks\",\n  SUM(screen_on_count) AS \"Screen-Ons\"\nFROM v_daily_usage\nWHERE device_id IN (${device:sqlstring})\n  AND window_start_epoch_ms >= ${__from}\n  AND window_start_epoch_ms <= ${__to}\n  AND data_source = 'events'\nGROUP BY date\nORDER BY time ASC;",
+          "queryType": "table",
+          "rawQueryText": "SELECT\n  MIN(time_sec) AS time,\n  SUM(unlock_count) AS \"Unlocks\",\n  SUM(screen_on_count) AS \"Screen-Ons\"\nFROM v_daily_usage\nWHERE device_id IN (${device:sqlstring})\n  AND window_start_epoch_ms >= ${__from}\n  AND window_start_epoch_ms <= ${__to}\n  AND data_source = 'events'\nGROUP BY date\nORDER BY time ASC;",
+          "refId": "A",
+          "timeColumns": ["time"]
+        }
+      ],
+      "title": "Daily Unlocks & Screen-Ons (Events)",
+      "type": "timeseries"
+    },
+    {
+      "collapsed": false,
+      "gridPos": { "h": 1, "w": 24, "x": 0, "y": 15 },
+      "id": 102,
+      "panels": [],
+      "title": "Application Breakdown",
+      "type": "row"
+    },
+    {
+      "datasource": {
+        "type": "frser-sqlite-datasource",
+        "uid": "${DS_USAGE_HOOK_SQLITE}"
+      },
+      "description": "Top 15 applications ranked by total foreground duration in the selected time range.",
+      "fieldConfig": {
+        "defaults": {
+          "color": { "mode": "continuous-BlPu" },
+          "mappings": [],
+          "min": 0,
+          "thresholds": {
+            "mode": "absolute",
+            "steps": [{ "color": "blue", "value": null }]
+          },
+          "unit": "m"
+        },
+        "overrides": []
+      },
+      "gridPos": { "h": 10, "w": 10, "x": 0, "y": 16 },
+      "id": 9,
+      "options": {
+        "displayMode": "gradient",
+        "minVizHeight": 16,
+        "minVizWidth": 8,
+        "namePlacement": "left",
+        "orientation": "horizontal",
+        "reduceOptions": {
+          "calcs": ["lastNotNull"],
+          "fields": "/^foreground_min$/",
+          "values": true
+        },
+        "showUnfilled": true,
+        "sizing": "auto",
+        "valueMode": "color"
+      },
+      "targets": [
+        {
+          "datasource": {
+            "type": "frser-sqlite-datasource",
+            "uid": "${DS_USAGE_HOOK_SQLITE}"
+          },
+          "queryText": "SELECT\n  MAX(app_name) AS app_name,\n  ROUND(SUM(foreground_ms) / 60000.0, 2) AS foreground_min\nFROM v_daily_app_usage\nWHERE device_id IN (${device:sqlstring})\n  AND window_start_epoch_ms >= ${__from}\n  AND window_start_epoch_ms <= ${__to}\n  AND is_launchable IN (${launchable_only:raw})\nGROUP BY package_name\nORDER BY SUM(foreground_ms) DESC\nLIMIT 15;",
+          "queryType": "table",
+          "rawQueryText": "SELECT\n  MAX(app_name) AS app_name,\n  ROUND(SUM(foreground_ms) / 60000.0, 2) AS foreground_min\nFROM v_daily_app_usage\nWHERE device_id IN (${device:sqlstring})\n  AND window_start_epoch_ms >= ${__from}\n  AND window_start_epoch_ms <= ${__to}\n  AND is_launchable IN (${launchable_only:raw})\nGROUP BY package_name\nORDER BY SUM(foreground_ms) DESC\nLIMIT 15;",
+          "refId": "A",
+          "timeColumns": []
+        }
+      ],
+      "title": "Top Apps by Foreground Time",
+      "type": "bargauge"
+    },
+    {
+      "datasource": {
+        "type": "frser-sqlite-datasource",
+        "uid": "${DS_USAGE_HOOK_SQLITE}"
+      },
+      "description": "Detailed per-app usage statistics in the selected time range.",
+      "fieldConfig": {
+        "defaults": {
+          "custom": {
+            "align": "auto",
+            "cellOptions": { "type": "auto" },
+            "inspect": false
+          },
+          "mappings": []
+        },
+        "overrides": [
+          {
+            "matcher": { "id": "byName", "options": "app_name" },
+            "properties": [
+              { "id": "displayName", "value": "App" },
+              { "id": "custom.width", "value": 160 }
+            ]
+          },
+          {
+            "matcher": { "id": "byName", "options": "package_name" },
+            "properties": [
+              { "id": "displayName", "value": "Package" },
+              { "id": "custom.width", "value": 210 }
+            ]
+          },
+          {
+            "matcher": { "id": "byName", "options": "total_duration_sec" },
+            "properties": [
+              { "id": "displayName", "value": "Total Duration" },
+              { "id": "unit", "value": "dtdurations" }
+            ]
+          },
+          {
+            "matcher": { "id": "byName", "options": "daily_avg_sec" },
+            "properties": [
+              { "id": "displayName", "value": "Daily Avg" },
+              { "id": "unit", "value": "dtdurations" }
+            ]
+          },
+          {
+            "matcher": { "id": "byName", "options": "active_days" },
+            "properties": [
+              { "id": "displayName", "value": "Active Days" },
+              { "id": "decimals", "value": 0 }
+            ]
+          },
+          {
+            "matcher": { "id": "byName", "options": "total_launches" },
+            "properties": [
+              { "id": "displayName", "value": "Launches (Events)" },
+              { "id": "decimals", "value": 0 },
+              { "id": "noValue", "value": "—" }
+            ]
+          },
+          {
+            "matcher": { "id": "byName", "options": "is_launchable" },
+            "properties": [
+              { "id": "displayName", "value": "Launchable" },
+              {
+                "id": "mappings",
+                "value": [
+                  {
+                    "options": {
+                      "0": { "color": "semi-dark-orange", "text": "No" },
+                      "1": { "color": "green", "text": "Yes" }
+                    },
+                    "type": "value"
+                  }
+                ]
+              }
+            ]
+          }
+        ]
+      },
+      "gridPos": { "h": 10, "w": 14, "x": 10, "y": 16 },
+      "id": 10,
+      "options": {
+        "cellHeight": "sm",
+        "footer": { "countRows": false, "fields": "", "reducer": ["sum"], "show": false },
+        "showHeader": true,
+        "sortBy": [{ "desc": true, "displayName": "Total Duration" }]
+      },
+      "targets": [
+        {
+          "datasource": {
+            "type": "frser-sqlite-datasource",
+            "uid": "${DS_USAGE_HOOK_SQLITE}"
+          },
+          "queryText": "SELECT\n  MAX(app_name) AS app_name,\n  package_name,\n  ROUND(SUM(foreground_ms) / 1000.0, 0) AS total_duration_sec,\n  ROUND(AVG(foreground_ms) / 1000.0, 0) AS daily_avg_sec,\n  COUNT(DISTINCT date) AS active_days,\n  CASE\n    WHEN COUNT(launch_count) > 0 THEN SUM(launch_count)\n    ELSE NULL\n  END AS total_launches,\n  MAX(is_launchable) AS is_launchable\nFROM v_daily_app_usage\nWHERE device_id IN (${device:sqlstring})\n  AND window_start_epoch_ms >= ${__from}\n  AND window_start_epoch_ms <= ${__to}\n  AND is_launchable IN (${launchable_only:raw})\nGROUP BY package_name\nORDER BY SUM(foreground_ms) DESC\nLIMIT 100;",
+          "queryType": "table",
+          "rawQueryText": "SELECT\n  MAX(app_name) AS app_name,\n  package_name,\n  ROUND(SUM(foreground_ms) / 1000.0, 0) AS total_duration_sec,\n  ROUND(AVG(foreground_ms) / 1000.0, 0) AS daily_avg_sec,\n  COUNT(DISTINCT date) AS active_days,\n  CASE\n    WHEN COUNT(launch_count) > 0 THEN SUM(launch_count)\n    ELSE NULL\n  END AS total_launches,\n  MAX(is_launchable) AS is_launchable\nFROM v_daily_app_usage\nWHERE device_id IN (${device:sqlstring})\n  AND window_start_epoch_ms >= ${__from}\n  AND window_start_epoch_ms <= ${__to}\n  AND is_launchable IN (${launchable_only:raw})\nGROUP BY package_name\nORDER BY SUM(foreground_ms) DESC\nLIMIT 100;",
+          "refId": "A",
+          "timeColumns": []
+        }
+      ],
+      "title": "Top Apps Breakdown",
+      "type": "table"
+    },
+    {
+      "datasource": {
+        "type": "frser-sqlite-datasource",
+        "uid": "${DS_USAGE_HOOK_SQLITE}"
+      },
+      "description": "Stacked daily foreground duration for the top 8 applications in the selected time range.",
+      "fieldConfig": {
+        "defaults": {
+          "color": { "mode": "palette-classic" },
+          "custom": {
+            "axisCenteredZero": false,
+            "axisColorMode": "text",
+            "axisLabel": "Duration",
+            "axisPlacement": "auto",
+            "barAlignment": 0,
+            "drawStyle": "bars",
+            "fillOpacity": 80,
+            "gradientMode": "none",
+            "hideFrom": { "legend": false, "tooltip": false, "viz": false },
+            "lineInterpolation": "linear",
+            "lineWidth": 1,
+            "pointSize": 5,
+            "scaleDistribution": { "type": "linear" },
+            "showPoints": "never",
+            "spanNulls": false,
+            "stacking": { "group": "A", "mode": "normal" },
+            "thresholdsStyle": { "mode": "off" }
+          },
+          "mappings": [],
+          "min": 0,
+          "unit": "m"
+        },
+        "overrides": []
+      },
+      "gridPos": { "h": 9, "w": 24, "x": 0, "y": 26 },
+      "id": 11,
+      "options": {
+        "legend": {
+          "calcs": ["sum", "mean"],
+          "displayMode": "table",
+          "placement": "right",
+          "showLegend": true
+        },
+        "tooltip": { "mode": "multi", "sort": "desc" }
+      },
+      "targets": [
+        {
+          "datasource": {
+            "type": "frser-sqlite-datasource",
+            "uid": "${DS_USAGE_HOOK_SQLITE}"
+          },
+          "queryText": "WITH top_apps AS (\n  SELECT package_name, MAX(app_name) AS app_name\n  FROM v_daily_app_usage\n  WHERE device_id IN (${device:sqlstring})\n    AND window_start_epoch_ms >= ${__from}\n    AND window_start_epoch_ms <= ${__to}\n    AND is_launchable IN (${launchable_only:raw})\n  GROUP BY package_name\n  ORDER BY SUM(foreground_ms) DESC\n  LIMIT 8\n)\nSELECT\n  MIN(u.time_sec) AS time,\n  t.app_name,\n  ROUND(SUM(u.foreground_ms) / 60000.0, 2) AS foreground_min\nFROM v_daily_app_usage u\nJOIN top_apps t ON t.package_name = u.package_name\nWHERE u.device_id IN (${device:sqlstring})\n  AND u.window_start_epoch_ms >= ${__from}\n  AND u.window_start_epoch_ms <= ${__to}\n  AND u.is_launchable IN (${launchable_only:raw})\nGROUP BY u.date, t.package_name, t.app_name\nORDER BY time ASC, t.app_name ASC;",
+          "queryType": "table",
+          "rawQueryText": "WITH top_apps AS (\n  SELECT package_name, MAX(app_name) AS app_name\n  FROM v_daily_app_usage\n  WHERE device_id IN (${device:sqlstring})\n    AND window_start_epoch_ms >= ${__from}\n    AND window_start_epoch_ms <= ${__to}\n    AND is_launchable IN (${launchable_only:raw})\n  GROUP BY package_name\n  ORDER BY SUM(foreground_ms) DESC\n  LIMIT 8\n)\nSELECT\n  MIN(u.time_sec) AS time,\n  t.app_name,\n  ROUND(SUM(u.foreground_ms) / 60000.0, 2) AS foreground_min\nFROM v_daily_app_usage u\nJOIN top_apps t ON t.package_name = u.package_name\nWHERE u.device_id IN (${device:sqlstring})\n  AND u.window_start_epoch_ms >= ${__from}\n  AND u.window_start_epoch_ms <= ${__to}\n  AND u.is_launchable IN (${launchable_only:raw})\nGROUP BY u.date, t.package_name, t.app_name\nORDER BY time ASC, t.app_name ASC;",
+          "refId": "A",
+          "timeColumns": ["time"]
+        }
+      ],
+      "title": "Top 8 Apps Daily Trend",
+      "transformations": [
+        {
+          "id": "prepareTimeSeries",
+          "options": {
+            "format": "multi"
+          }
+        }
+      ],
+      "type": "timeseries"
+    },
+    {
+      "collapsed": false,
+      "gridPos": { "h": 1, "w": 24, "x": 0, "y": 35 },
+      "id": 103,
+      "panels": [],
+      "title": "Sync & Device Health",
+      "type": "row"
+    },
+    {
+      "datasource": {
+        "type": "frser-sqlite-datasource",
+        "uid": "${DS_USAGE_HOOK_SQLITE}"
+      },
+      "description": "Current device metadata, sync state, and tracked day counts from v_device_sync_status.",
+      "fieldConfig": {
+        "defaults": {
+          "custom": {
+            "align": "auto",
+            "cellOptions": { "type": "auto" },
+            "inspect": false
+          },
+          "mappings": []
+        },
+        "overrides": [
+          {
+            "matcher": { "id": "byName", "options": "device_label" },
+            "properties": [{ "id": "displayName", "value": "Device" }]
+          },
+          {
+            "matcher": { "id": "byName", "options": "android_sdk" },
+            "properties": [{ "id": "displayName", "value": "Android SDK" }]
+          },
+          {
+            "matcher": { "id": "byName", "options": "app_version" },
+            "properties": [{ "id": "displayName", "value": "App Version" }]
+          },
+          {
+            "matcher": { "id": "byName", "options": "last_timezone" },
+            "properties": [{ "id": "displayName", "value": "Timezone" }]
+          },
+          {
+            "matcher": { "id": "byName", "options": "time" },
+            "properties": [{ "id": "displayName", "value": "Latest Sync" }]
+          },
+          {
+            "matcher": { "id": "byName", "options": "last_event" },
+            "properties": [{ "id": "displayName", "value": "Last Event" }]
+          },
+          {
+            "matcher": { "id": "byName", "options": "last_trigger" },
+            "properties": [{ "id": "displayName", "value": "Trigger" }]
+          },
+          {
+            "matcher": { "id": "byName", "options": "tracked_days" },
+            "properties": [{ "id": "displayName", "value": "Tracked Days" }]
+          },
+          {
+            "matcher": { "id": "byName", "options": "finalized_days" },
+            "properties": [{ "id": "displayName", "value": "Finalized Days" }]
+          },
+          {
+            "matcher": { "id": "byName", "options": "latest_date" },
+            "properties": [{ "id": "displayName", "value": "Latest Date" }]
+          },
+          {
+            "matcher": { "id": "byName", "options": "total_deliveries" },
+            "properties": [{ "id": "displayName", "value": "Deliveries" }]
+          }
+        ]
+      },
+      "gridPos": { "h": 8, "w": 12, "x": 0, "y": 36 },
+      "id": 12,
+      "options": {
+        "cellHeight": "sm",
+        "footer": { "countRows": false, "fields": "", "reducer": ["sum"], "show": false },
+        "showHeader": true
+      },
+      "targets": [
+        {
+          "datasource": {
+            "type": "frser-sqlite-datasource",
+            "uid": "${DS_USAGE_HOOK_SQLITE}"
+          },
+          "queryText": "SELECT\n  device_label,\n  android_sdk,\n  app_version,\n  last_timezone,\n  last_received_sec AS time,\n  last_event,\n  last_trigger,\n  tracked_days,\n  finalized_days,\n  latest_date,\n  total_deliveries\nFROM v_device_sync_status\nWHERE device_id IN (${device:sqlstring})\nORDER BY last_seen_ms DESC;",
+          "queryType": "table",
+          "rawQueryText": "SELECT\n  device_label,\n  android_sdk,\n  app_version,\n  last_timezone,\n  last_received_sec AS time,\n  last_event,\n  last_trigger,\n  tracked_days,\n  finalized_days,\n  latest_date,\n  total_deliveries\nFROM v_device_sync_status\nWHERE device_id IN (${device:sqlstring})\nORDER BY last_seen_ms DESC;",
+          "refId": "A",
+          "timeColumns": ["time"]
+        }
+      ],
+      "title": "Device Status",
+      "type": "table"
+    },
+    {
+      "datasource": {
+        "type": "frser-sqlite-datasource",
+        "uid": "${DS_USAGE_HOOK_SQLITE}"
+      },
+      "description": "Most recent webhook deliveries received in the selected time range.",
+      "fieldConfig": {
+        "defaults": {
+          "custom": {
+            "align": "auto",
+            "cellOptions": { "type": "auto" },
+            "inspect": false
+          },
+          "mappings": []
+        },
+        "overrides": [
+          {
+            "matcher": { "id": "byName", "options": "time" },
+            "properties": [{ "id": "displayName", "value": "Received At" }]
+          },
+          {
+            "matcher": { "id": "byName", "options": "device_label" },
+            "properties": [{ "id": "displayName", "value": "Device" }]
+          },
+          {
+            "matcher": { "id": "byName", "options": "event" },
+            "properties": [{ "id": "displayName", "value": "Event" }]
+          },
+          {
+            "matcher": { "id": "byName", "options": "trigger" },
+            "properties": [{ "id": "displayName", "value": "Trigger" }]
+          },
+          {
+            "matcher": { "id": "byName", "options": "days_received" },
+            "properties": [{ "id": "displayName", "value": "Days" }]
+          },
+          {
+            "matcher": { "id": "byName", "options": "days_applied" },
+            "properties": [{ "id": "displayName", "value": "Applied" }]
+          },
+          {
+            "matcher": { "id": "byName", "options": "days_skipped" },
+            "properties": [{ "id": "displayName", "value": "Skipped" }]
+          },
+          {
+            "matcher": { "id": "byName", "options": "sync_id" },
+            "properties": [
+              { "id": "displayName", "value": "Sync ID" },
+              { "id": "custom.width", "value": 240 }
+            ]
+          }
+        ]
+      },
+      "gridPos": { "h": 8, "w": 12, "x": 12, "y": 36 },
+      "id": 13,
+      "options": {
+        "cellHeight": "sm",
+        "footer": { "countRows": false, "fields": "", "reducer": ["sum"], "show": false },
+        "showHeader": true
+      },
+      "targets": [
+        {
+          "datasource": {
+            "type": "frser-sqlite-datasource",
+            "uid": "${DS_USAGE_HOOK_SQLITE}"
+          },
+          "queryText": "SELECT\n  CAST(sd.received_epoch_ms / 1000 AS INTEGER) AS time,\n  d.device_label,\n  sd.event,\n  sd.trigger,\n  sd.days_count AS days_received,\n  sd.days_applied,\n  sd.days_skipped,\n  sd.sync_id\nFROM sync_deliveries sd\nJOIN devices d ON d.device_id = sd.device_id\nWHERE sd.device_id IN (${device:sqlstring})\n  AND sd.received_epoch_ms >= ${__from}\n  AND sd.received_epoch_ms <= ${__to}\nORDER BY sd.received_epoch_ms DESC\nLIMIT 50;",
+          "queryType": "table",
+          "rawQueryText": "SELECT\n  CAST(sd.received_epoch_ms / 1000 AS INTEGER) AS time,\n  d.device_label,\n  sd.event,\n  sd.trigger,\n  sd.days_count AS days_received,\n  sd.days_applied,\n  sd.days_skipped,\n  sd.sync_id\nFROM sync_deliveries sd\nJOIN devices d ON d.device_id = sd.device_id\nWHERE sd.device_id IN (${device:sqlstring})\n  AND sd.received_epoch_ms >= ${__from}\n  AND sd.received_epoch_ms <= ${__to}\nORDER BY sd.received_epoch_ms DESC\nLIMIT 50;",
+          "refId": "A",
+          "timeColumns": ["time"]
+        }
+      ],
+      "title": "Recent Webhook Deliveries",
+      "type": "table"
+    }
+  ],
+  "refresh": "5m",
+  "schemaVersion": 39,
+  "tags": ["usage-hook", "android", "screen-time", "sqlite"],
+  "templating": {
+    "list": [
+      {
+        "current": {},
+        "datasource": {
+          "type": "frser-sqlite-datasource",
+          "uid": "${DS_USAGE_HOOK_SQLITE}"
+        },
+        "definition": "SELECT device_label AS __text, device_id AS __value FROM devices ORDER BY last_seen_ms DESC;",
+        "hide": 0,
+        "includeAll": true,
+        "label": "Device",
+        "multi": true,
+        "name": "device",
+        "options": [],
+        "query": {
+          "queryText": "SELECT device_label AS __text, device_id AS __value FROM devices ORDER BY last_seen_ms DESC;",
+          "queryType": "table",
+          "rawQueryText": "SELECT device_label AS __text, device_id AS __value FROM devices ORDER BY last_seen_ms DESC;",
+          "timeColumns": []
+        },
+        "refresh": 1,
+        "regex": "",
+        "skipUrlSync": false,
+        "sort": 0,
+        "type": "query"
+      },
+      {
+        "current": {
+          "selected": true,
+          "text": "Launchable apps only",
+          "value": "1"
+        },
+        "hide": 0,
+        "includeAll": false,
+        "label": "Apps Filter",
+        "multi": false,
+        "name": "launchable_only",
+        "options": [
+          {
+            "selected": true,
+            "text": "Launchable apps only",
+            "value": "1"
+          },
+          {
+            "selected": false,
+            "text": "All packages",
+            "value": "0,1"
+          }
+        ],
+        "query": "Launchable apps only : 1, All packages : 0,1",
+        "queryValue": "",
+        "skipUrlSync": false,
+        "type": "custom"
+      }
+    ]
+  },
+  "time": {
+    "from": "now-30d",
+    "to": "now"
+  },
+  "timepicker": {},
+  "timezone": "",
+  "title": "Usage Hook — Android Screen Time",
+  "uid": "usage-hook-screen-time",
+  "version": 1,
+  "weekStart": ""
+}

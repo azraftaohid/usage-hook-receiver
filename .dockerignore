@@ -1,0 +1,13 @@
+.git
+.gitignore
+.env
+data
+*.db
+*.db-journal
+*.db-wal
+*.db-shm
+/receiver
+README.md
+docker-compose.yml
+.env.example
+grafana

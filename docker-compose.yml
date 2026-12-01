@@ -1,0 +1,26 @@
+services:
+  usage-hook-receiver:
+    build:
+      context: .
+      dockerfile: Dockerfile
+    container_name: usage-hook-receiver
+    restart: unless-stopped
+    stop_grace_period: 15s
+    env_file:
+      - .env
+    volumes:
+      - ./data:/data
+    # Uncomment to expose locally on the host (prefer routing via a reverse proxy on the monitoring network):
+    # ports:
+    #   - "127.0.0.1:8080:8080"
+    networks:
+      - monitoring
+    logging:
+      driver: json-file
+      options:
+        max-size: "10m"
+        max-file: "3"
+
+networks:
+  monitoring:
+    external: true
