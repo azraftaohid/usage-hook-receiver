@@ -44,19 +44,13 @@ It implements **Usage Hook Webhook Specification v1** with idempotent day-level 
    chmod 0755 data
    ```
 
-4. **Ensure the external `monitoring` Docker network exists** (if not already created by your monitoring stack):
-
-   ```bash
-   docker network create monitoring
-   ```
-
-5. **Build and start the service:**
+4. **Build and start the service:**
 
    ```bash
    docker compose up -d --build
    ```
 
-6. **Verify health:**
+5. **Verify health:**
 
    ```bash
    docker compose ps
@@ -116,12 +110,12 @@ When placing Nginx, Caddy, Traefik, or Cloudflare in front of `usage-hook-receiv
 1. Configure the Android app with the **exact final scheme (`https://`) and exact path** (e.g., `/webhook`, with no missing/extra trailing slash).
 2. Ensure your proxy does **not** issue `301`/`302`/`307`/`308` redirects (for example, avoid trailing-slash rewrite rules or `http -> https` redirects on the URL configured in the app).
 3. Ensure proxy body size limits allow at least `2m` (e.g. `client_max_body_size 2m;` in Nginx).
-4. If your reverse proxy runs on the **host** rather than on the `monitoring` Docker network, uncomment the `127.0.0.1:8080:8080` port mapping in `docker-compose.yml` and proxy to `127.0.0.1:8080`.
+4. By default, `docker-compose.yml` binds `127.0.0.1:8080:8080` for a host/external reverse proxy. If your reverse proxy runs in Docker, attach `usage-hook-receiver` to your proxy's Docker network and target `usage-hook-receiver:8080` instead.
 
 Example Caddy snippet:
 ```caddyfile
 usage.example.com {
-    reverse_proxy /webhook usage-hook-receiver:8080
+    reverse_proxy /webhook 127.0.0.1:8080
 }
 ```
 
@@ -129,7 +123,7 @@ Example Nginx location snippet:
 ```nginx
 location = /webhook {
     client_max_body_size 2m;
-    proxy_pass http://usage-hook-receiver:8080/webhook;
+    proxy_pass http://127.0.0.1:8080/webhook;
     proxy_set_header Host $host;
     proxy_set_header X-Forwarded-For $proxy_add_x_forwarded_for;
 }
@@ -153,8 +147,6 @@ services:
       - GF_INSTALL_PLUGINS=frser-sqlite-datasource
     volumes:
       - /path/to/usage-hook-receiver/data:/var/lib/grafana/usage-hook:ro
-    networks:
-      - monitoring
 ```
 
 Restart Grafana (`docker compose up -d grafana`) so the plugin installs and the volume is mounted.

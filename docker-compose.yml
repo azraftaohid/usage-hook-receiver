@@ -21,17 +21,12 @@ services:
       - .env
     volumes:
       - ./data:/data
-    # Uncomment to expose locally on the host (prefer routing via a reverse proxy on the monitoring network):
-    # ports:
-    #   - "127.0.0.1:8080:8080"
-    networks:
-      - monitoring
+    # Bind to loopback by default for a host/external reverse proxy.
+    # For a containerized reverse proxy, attach your proxy's Docker network instead.
+    ports:
+      - "127.0.0.1:8080:8080"
     logging:
       driver: json-file
       options:
         max-size: "10m"
         max-file: "3"
-
-networks:
-  monitoring:
-    external: true
