@@ -9,6 +9,7 @@ import (
 	"io"
 	"log/slog"
 	"mime"
+	"net"
 	"net/http"
 	"strings"
 	"time"
@@ -63,7 +64,7 @@ func (s *Server) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 
 func (s *Server) handleHealth(w http.ResponseWriter, r *http.Request) {
 	if r.Method != http.MethodGet && r.Method != http.MethodHead {
-		w.Header().Set("Allow", http.MethodGet)
+		w.Header().Set("Allow", "GET, HEAD")
 		writeError(w, http.StatusMethodNotAllowed, "method not allowed")
 		return
 	}
@@ -104,7 +105,7 @@ func (s *Server) handleWebhook(w http.ResponseWriter, r *http.Request) {
 	}
 
 	if !isJSONContentType(r.Header.Get("Content-Type")) {
-		writeError(w, http.StatusUnsupportedMediaType, "unsupported media type: expected application/json")
+		s.rejectWebhook(w, r, http.StatusUnsupportedMediaType, "unsupported media type: expected application/json")
 		return
 	}
 
@@ -113,26 +114,31 @@ func (s *Server) handleWebhook(w http.ResponseWriter, r *http.Request) {
 	if err != nil {
 		var maxErr *http.MaxBytesError
 		if errors.As(err, &maxErr) {
-			writeError(w, http.StatusRequestEntityTooLarge, "request body too large")
+			s.rejectWebhook(w, r, http.StatusRequestEntityTooLarge, "request body too large")
 			return
 		}
-		writeError(w, http.StatusBadRequest, "failed to read request body")
+		var ne net.Error
+		if errors.As(err, &ne) && ne.Timeout() {
+			s.rejectWebhook(w, r, http.StatusRequestTimeout, "request body read timeout")
+			return
+		}
+		s.rejectWebhook(w, r, http.StatusBadRequest, "failed to read request body")
 		return
 	}
 
 	env, err := payload.ParseAndValidate(body)
 	if err != nil {
 		if payload.IsValidationError(err) {
-			writeError(w, http.StatusBadRequest, err.Error())
+			s.rejectWebhook(w, r, http.StatusBadRequest, err.Error())
 			return
 		}
-		writeError(w, http.StatusBadRequest, "invalid request payload")
+		s.rejectWebhook(w, r, http.StatusBadRequest, "invalid request payload")
 		return
 	}
 
 	if vals := r.Header.Values("X-UsageHook-Delivery-Id"); len(vals) > 0 {
-		if len(vals) != 1 || vals[0] != env.SyncID {
-			writeError(w, http.StatusBadRequest, "X-UsageHook-Delivery-Id header does not match syncId")
+		if len(vals) != 1 || !strings.EqualFold(vals[0], env.SyncID) {
+			s.rejectWebhook(w, r, http.StatusBadRequest, "X-UsageHook-Delivery-Id header does not match syncId")
 			return
 		}
 	}
@@ -144,7 +150,7 @@ func (s *Server) handleWebhook(w http.ResponseWriter, r *http.Request) {
 	case payload.EventSync:
 		res, err = s.store.IngestSync(r.Context(), env)
 	default:
-		writeError(w, http.StatusBadRequest, "unsupported event")
+		s.rejectWebhook(w, r, http.StatusBadRequest, "unsupported event")
 		return
 	}
 	if err != nil {
@@ -186,12 +192,27 @@ func (s *Server) handleWebhook(w http.ResponseWriter, r *http.Request) {
 }
 
 func (s *Server) authenticate(r *http.Request) bool {
-	provided := r.Header.Get("X-API-Key")
+	vals := r.Header.Values("X-API-Key")
+	if len(vals) != 1 {
+		return false
+	}
+	provided := vals[0]
 	providedHash := sha256.Sum256([]byte(provided))
-	hashMatch := subtle.ConstantTimeCompare(providedHash[:], s.apiKeyHash[:])
-	// Also perform direct ConstantTimeCompare so both digest and exact bytes must match.
-	rawMatch := subtle.ConstantTimeCompare([]byte(provided), []byte(s.cfg.APIKey))
-	return (hashMatch & rawMatch) == 1
+	if subtle.ConstantTimeCompare(providedHash[:], s.apiKeyHash[:]) != 1 {
+		return false
+	}
+	return subtle.ConstantTimeCompare([]byte(provided), []byte(s.cfg.APIKey)) == 1
+}
+
+func (s *Server) rejectWebhook(w http.ResponseWriter, r *http.Request, status int, reason string) {
+	clean := sanitizeErrorMessage(reason)
+	s.logger.Warn("webhook request rejected",
+		"status", status,
+		"path", r.URL.Path,
+		"remote_addr", r.RemoteAddr,
+		"reason", clean,
+	)
+	writeJSON(w, status, map[string]string{"error": clean})
 }
 
 func isJSONContentType(ct string) bool {

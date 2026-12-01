@@ -7,6 +7,7 @@ import (
 	"errors"
 	"fmt"
 	"io/fs"
+	"net/url"
 	"os"
 	"path/filepath"
 	"sort"
@@ -36,8 +37,8 @@ type Store struct {
 }
 
 // Open initializes the SQLite database at dbPath with the requested journal mode,
-// applies embedded schema migrations, and ensures 0755/0644 permissions for
-// external read-only readers (such as Grafana).
+// applies embedded schema migrations, and ensures 0755 (newly created dirs) / 0644 (DB file)
+// permissions when permitted for external read-only readers (such as Grafana).
 func Open(ctx context.Context, dbPath string, journalMode string) (*Store, error) {
 	journalMode = strings.ToUpper(strings.TrimSpace(journalMode))
 	switch journalMode {
@@ -46,26 +47,27 @@ func Open(ctx context.Context, dbPath string, journalMode string) (*Store, error
 		return nil, fmt.Errorf("unsupported SQLite journal mode: %q", journalMode)
 	}
 
-	isFileDB := !isInMemoryPath(dbPath)
+	filePath, isFileDB := parseDBFilePath(dbPath)
 	if isFileDB {
-		dir := filepath.Dir(dbPath)
-		if dir != "" && dir != "." {
-			if err := os.MkdirAll(dir, 0o755); err != nil {
-				return nil, fmt.Errorf("create database directory %q: %w", dir, err)
-			}
-			if err := os.Chmod(dir, 0o755); err != nil {
-				return nil, fmt.Errorf("chmod database directory %q: %w", dir, err)
-			}
+		if err := ensureDBDir(filepath.Dir(filePath)); err != nil {
+			return nil, err
 		}
 	}
 
-	db, err := sql.Open("sqlite", dbPath)
+	syncMode := "FULL"
+	if journalMode == "WAL" {
+		syncMode = "NORMAL"
+	}
+	dsn := buildSQLiteDSN(dbPath, journalMode, syncMode, isFileDB)
+
+	db, err := sql.Open("sqlite", dsn)
 	if err != nil {
 		return nil, fmt.Errorf("open sqlite database: %w", err)
 	}
 
-	// Single writer/reader connection keeps PRAGMAs deterministic and prevents
-	// SQLITE_BUSY contention inside the receiver process.
+	// Single writer/reader connection keeps access serialized and prevents
+	// SQLITE_BUSY contention inside the receiver process. Per-connection PRAGMAs
+	// are attached via DSN _pragma parameters so recreated connections inherit them.
 	db.SetMaxOpenConns(1)
 	db.SetMaxIdleConns(1)
 	db.SetConnMaxLifetime(0)
@@ -75,7 +77,7 @@ func Open(ctx context.Context, dbPath string, journalMode string) (*Store, error
 		now: time.Now,
 	}
 
-	if err := s.configurePragmas(ctx, journalMode, isFileDB); err != nil {
+	if err := s.configureJournalMode(ctx, journalMode, isFileDB); err != nil {
 		_ = db.Close()
 		return nil, err
 	}
@@ -86,9 +88,9 @@ func Open(ctx context.Context, dbPath string, journalMode string) (*Store, error
 	}
 
 	if isFileDB {
-		if err := os.Chmod(dbPath, 0o644); err != nil {
+		if err := os.Chmod(filePath, 0o644); err != nil && !errors.Is(err, os.ErrPermission) {
 			_ = db.Close()
-			return nil, fmt.Errorf("chmod database file %q: %w", dbPath, err)
+			return nil, fmt.Errorf("chmod database file %q: %w", filePath, err)
 		}
 	}
 
@@ -114,18 +116,7 @@ func (s *Store) Ping(ctx context.Context) error {
 	return nil
 }
 
-func (s *Store) configurePragmas(ctx context.Context, journalMode string, isFileDB bool) error {
-	pragmas := []string{
-		"PRAGMA foreign_keys = ON",
-		"PRAGMA busy_timeout = 5000",
-		"PRAGMA synchronous = NORMAL",
-	}
-	for _, p := range pragmas {
-		if _, err := s.db.ExecContext(ctx, p); err != nil {
-			return fmt.Errorf("execute %q: %w", p, err)
-		}
-	}
-
+func (s *Store) configureJournalMode(ctx context.Context, journalMode string, isFileDB bool) error {
 	var appliedMode string
 	if err := s.db.QueryRowContext(ctx, fmt.Sprintf("PRAGMA journal_mode = %s", journalMode)).Scan(&appliedMode); err != nil {
 		return fmt.Errorf("set journal_mode=%s: %w", journalMode, err)
@@ -327,10 +318,17 @@ func shouldApplyDay(existing *existingDayState, incoming payload.DayUsage, incom
 		return true
 	}
 
-	// Same finalized data source: accept newer or equal sentAt / later windowEnd.
-	if incoming.WindowEndEpochMs > existing.windowEndEpochMs {
-		return true
+	// Treat finalized 'events' as immutable: a later BACKFILL near Android's 3-7 day
+	// raw-event retention boundary can emit a partially pruned day still tagged
+	// 'events' with a newer sentAt, which must never overwrite an earlier complete
+	// finalized snapshot.
+	if existing.dataSource == payload.DataSourceEvents && incoming.DataSource == payload.DataSourceEvents {
+		return false
 	}
+
+	// Same-source finalized 'daily_stats': gate strictly on sentAt first so delayed
+	// older pre-eastward-travel snapshots (with a larger UTC windowEndEpochMs) cannot
+	// overwrite newer ones.
 	return incomingSentEpochMs >= existing.sentEpochMs
 }
 
@@ -539,6 +537,150 @@ func boolToInt(b bool) int {
 	return 0
 }
 
-func isInMemoryPath(dbPath string) bool {
-	return dbPath == ":memory:" || strings.HasPrefix(dbPath, "file::memory:") || strings.Contains(dbPath, "mode=memory")
+func buildSQLiteDSN(dbPath, journalMode, syncMode string, isFileDB bool) string {
+	base := dbPath
+	if strings.HasPrefix(base, "file:") {
+		if idx := strings.IndexByte(base, '#'); idx >= 0 {
+			base = base[:idx]
+		}
+	}
+
+	pragmas := []string{
+		"_pragma=busy_timeout(5000)",
+		"_pragma=foreign_keys(1)",
+		"_pragma=temp_store(MEMORY)",
+		"_pragma=synchronous(" + syncMode + ")",
+	}
+	if isFileDB {
+		pragmas = append(pragmas, "_pragma=journal_mode("+journalMode+")")
+	}
+	params := strings.Join(pragmas, "&")
+	if strings.ContainsRune(base, '?') {
+		if strings.HasSuffix(base, "?") || strings.HasSuffix(base, "&") {
+			return base + params
+		}
+		return base + "&" + params
+	}
+	return base + "?" + params
+}
+
+// parseDBFilePath extracts the underlying filesystem path from a plain path or
+// SQLite file: URI and reports whether the target is file-backed (false for
+// in-memory databases such as :memory:, file::memory:, or ?mode=memory).
+func parseDBFilePath(dbPath string) (string, bool) {
+	trimmed := strings.TrimSpace(dbPath)
+	if trimmed == "" || trimmed == ":memory:" {
+		return "", false
+	}
+
+	if strings.HasPrefix(trimmed, "file:") {
+		if u, err := url.Parse(trimmed); err == nil {
+			if strings.EqualFold(u.Query().Get("mode"), "memory") {
+				return "", false
+			}
+			var p string
+			if u.Path != "" {
+				p = u.Path
+			} else if u.Opaque != "" {
+				p = u.Opaque
+				if unescaped, err := url.PathUnescape(p); err == nil {
+					p = unescaped
+				}
+			}
+			if p == "" || p == ":memory:" {
+				return "", false
+			}
+			return p, true
+		}
+
+		// Fallback parser if the file: URI contains characters url.Parse rejects.
+		raw := strings.TrimPrefix(trimmed, "file:")
+		if idx := strings.IndexByte(raw, '#'); idx >= 0 {
+			raw = raw[:idx]
+		}
+		if idx := strings.IndexByte(raw, '?'); idx >= 0 {
+			q, _ := url.ParseQuery(raw[idx+1:])
+			if strings.EqualFold(q.Get("mode"), "memory") {
+				return "", false
+			}
+			raw = raw[:idx]
+		}
+		if strings.HasPrefix(raw, "//") {
+			rest := strings.TrimPrefix(raw, "//")
+			if slash := strings.IndexByte(rest, '/'); slash >= 0 {
+				raw = rest[slash:]
+			} else {
+				raw = ""
+			}
+		}
+		if unescaped, err := url.PathUnescape(raw); err == nil {
+			raw = unescaped
+		}
+		if raw == "" || raw == ":memory:" {
+			return "", false
+		}
+		return raw, true
+	}
+
+	if idx := strings.IndexByte(trimmed, '?'); idx >= 1 {
+		q, _ := url.ParseQuery(trimmed[idx+1:])
+		if strings.EqualFold(q.Get("mode"), "memory") {
+			return "", false
+		}
+		trimmed = trimmed[:idx]
+	}
+	if trimmed == "" || trimmed == ":memory:" {
+		return "", false
+	}
+	return trimmed, true
+}
+
+// ensureDBDir creates any missing parent directories for the SQLite file and
+// sets mode 0755 only on directories newly created by Open, leaving pre-existing
+// directories (such as /tmp or shared mounts owned by another UID) untouched.
+func ensureDBDir(dir string) error {
+	if dir == "" || dir == "." {
+		return nil
+	}
+
+	info, err := os.Stat(dir)
+	if err == nil {
+		if !info.IsDir() {
+			return fmt.Errorf("database directory path %q is not a directory", dir)
+		}
+		return nil
+	}
+	if !errors.Is(err, os.ErrNotExist) {
+		return fmt.Errorf("stat database directory %q: %w", dir, err)
+	}
+
+	// Collect the chain of missing directories from deepest up to the first existing ancestor.
+	var toCreate []string
+	cur := filepath.Clean(dir)
+	for {
+		toCreate = append(toCreate, cur)
+		parent := filepath.Dir(cur)
+		if parent == cur {
+			break
+		}
+		if _, statErr := os.Stat(parent); statErr == nil {
+			break
+		} else if !errors.Is(statErr, os.ErrNotExist) {
+			return fmt.Errorf("stat parent directory %q: %w", parent, statErr)
+		}
+		cur = parent
+	}
+
+	if err := os.MkdirAll(dir, 0o755); err != nil {
+		return fmt.Errorf("create database directory %q: %w", dir, err)
+	}
+
+	// Explicitly apply 0755 to newly created directories so restrictive process umasks
+	// do not block external read-only readers (e.g. Grafana).
+	for i := len(toCreate) - 1; i >= 0; i-- {
+		if err := os.Chmod(toCreate[i], 0o755); err != nil && !errors.Is(err, os.ErrPermission) {
+			return fmt.Errorf("chmod database directory %q: %w", toCreate[i], err)
+		}
+	}
+	return nil
 }

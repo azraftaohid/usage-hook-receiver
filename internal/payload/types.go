@@ -181,12 +181,12 @@ func ParseAndValidate(body []byte) (*Envelope, error) {
 	env := &Envelope{
 		SchemaVersion: *raw.SchemaVersion,
 		Event:         raw.Event,
-		SyncID:        raw.SyncID,
+		SyncID:        strings.ToLower(raw.SyncID),
 		Trigger:       raw.Trigger,
 		SentAt:        raw.SentAt,
 		SentEpochMs:   sentEpochMs,
 		Device: Device{
-			ID:         raw.Device.ID,
+			ID:         strings.ToLower(raw.Device.ID),
 			Label:      raw.Device.Label,
 			AndroidSDK: *raw.Device.AndroidSDK,
 			AppVersion: raw.Device.AppVersion,

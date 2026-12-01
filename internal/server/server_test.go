@@ -7,11 +7,13 @@ import (
 	"errors"
 	"io"
 	"log/slog"
+	"net"
 	"net/http"
 	"net/http/httptest"
 	"path/filepath"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/azraftaohid/usage-hook-receiver/internal/config"
 	"github.com/azraftaohid/usage-hook-receiver/internal/payload"
@@ -98,6 +100,9 @@ func TestHealthEndpointAndFailure(t *testing.T) {
 	if respPost.StatusCode != http.StatusMethodNotAllowed {
 		t.Fatalf("POST /health status = %d, want 405", respPost.StatusCode)
 	}
+	if allow := respPost.Header.Get("Allow"); allow != "GET, HEAD" {
+		t.Errorf("POST /health Allow = %q, want %q", allow, "GET, HEAD")
+	}
 
 	// Simulated DB ping failure -> 503
 	failingHandler := server.New(config.Config{
@@ -168,6 +173,23 @@ func TestAuthContentTypeLimitsAndNoRedirects(t *testing.T) {
 		body, _ := io.ReadAll(resp.Body)
 		if resp.StatusCode != http.StatusUnauthorized {
 			t.Fatalf("status = %d, want 401", resp.StatusCode)
+		}
+		assertErrorBodyConcise(t, body)
+	})
+
+	t.Run("duplicate X-API-Key header returns 401", func(t *testing.T) {
+		req, _ := http.NewRequest(http.MethodPost, ts.URL+"/webhook", strings.NewReader(validTestPayload))
+		req.Header.Set("Content-Type", "application/json")
+		req.Header.Add("X-API-Key", testAPIKey)
+		req.Header.Add("X-API-Key", testAPIKey)
+		resp, err := client.Do(req)
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer resp.Body.Close()
+		body, _ := io.ReadAll(resp.Body)
+		if resp.StatusCode != http.StatusUnauthorized {
+			t.Fatalf("status = %d, want 401 (%s)", resp.StatusCode, body)
 		}
 		assertErrorBodyConcise(t, body)
 	})
@@ -442,5 +464,217 @@ func TestEndToEndWebhookSpecPayloads(t *testing.T) {
 	}
 	if err := st.DB().QueryRow("SELECT COUNT(*) FROM sync_deliveries").Scan(&delCnt); err != nil || delCnt != 3 {
 		t.Fatalf("sync_deliveries count = %d (err=%v), want 3", delCnt, err)
+	}
+}
+
+type timeoutReadCloser struct{}
+
+type mockTimeoutError struct{}
+
+func (mockTimeoutError) Error() string   { return "i/o timeout" }
+func (mockTimeoutError) Timeout() bool   { return true }
+func (mockTimeoutError) Temporary() bool { return true }
+
+var _ net.Error = mockTimeoutError{}
+
+func (timeoutReadCloser) Read([]byte) (int, error) { return 0, mockTimeoutError{} }
+func (timeoutReadCloser) Close() error             { return nil }
+
+func TestReadTimeoutReturns408AndRejectionLogging(t *testing.T) {
+	var logBuf bytes.Buffer
+	logger := slog.New(slog.NewJSONHandler(&logBuf, &slog.HandlerOptions{Level: slog.LevelDebug}))
+
+	dbPath := filepath.Join(t.TempDir(), "usage-hook.db")
+	st, err := store.Open(context.Background(), dbPath, "DELETE")
+	if err != nil {
+		t.Fatalf("store.Open: %v", err)
+	}
+	defer st.Close()
+
+	cfg := config.Config{
+		APIKey:            testAPIKey,
+		ListenAddr:        ":0",
+		WebhookPath:       "/webhook",
+		DBPath:            dbPath,
+		MaxBodyBytes:      256,
+		SQLiteJournalMode: "DELETE",
+		LogLevel:          slog.LevelDebug,
+	}
+	h := server.New(cfg, st, logger)
+
+	t.Run("direct timeout reader returns 408 and logs WARN", func(t *testing.T) {
+		logBuf.Reset()
+		req := httptest.NewRequest(http.MethodPost, "/webhook", timeoutReadCloser{})
+		req.Header.Set("X-API-Key", testAPIKey)
+		req.Header.Set("Content-Type", "application/json")
+		rec := httptest.NewRecorder()
+		h.ServeHTTP(rec, req)
+
+		if rec.Code != http.StatusRequestTimeout {
+			t.Fatalf("status = %d, want 408 (%s)", rec.Code, rec.Body.String())
+		}
+		assertErrorBodyConcise(t, rec.Body.Bytes())
+		logOut := logBuf.String()
+		if !strings.Contains(logOut, `"level":"WARN"`) || !strings.Contains(logOut, `"status":408`) {
+			t.Errorf("expected WARN log with status 408, got: %s", logOut)
+		}
+		if strings.Contains(logOut, testAPIKey) {
+			t.Errorf("log output leaked API key: %s", logOut)
+		}
+	})
+
+	t.Run("real HTTP ReadTimeout returns 408", func(t *testing.T) {
+		ts := httptest.NewUnstartedServer(h)
+		ts.Config.ReadTimeout = 80 * time.Millisecond
+		ts.Config.WriteTimeout = 2 * time.Second
+		ts.Start()
+		defer ts.Close()
+
+		pr, pw := io.Pipe()
+		defer pw.Close()
+
+		req, err := http.NewRequest(http.MethodPost, ts.URL+"/webhook", pr)
+		if err != nil {
+			t.Fatal(err)
+		}
+		req.Header.Set("X-API-Key", testAPIKey)
+		req.Header.Set("Content-Type", "application/json")
+		req.ContentLength = 100
+
+		go func() {
+			// Write partial body and stall past ReadTimeout.
+			_, _ = pw.Write([]byte(`{"schemaVersion":1`))
+			time.Sleep(250 * time.Millisecond)
+			_ = pw.Close()
+		}()
+
+		resp, err := noRedirectClient().Do(req)
+		if err != nil {
+			t.Fatalf("request failed: %v", err)
+		}
+		defer resp.Body.Close()
+		body, _ := io.ReadAll(resp.Body)
+		if resp.StatusCode != http.StatusRequestTimeout {
+			t.Fatalf("status = %d, want 408 (%s)", resp.StatusCode, body)
+		}
+		assertErrorBodyConcise(t, body)
+	})
+
+	t.Run("400, 413, 415 rejections log WARN without leaking body or API key", func(t *testing.T) {
+		secretBodyMarker := "SUPER_SENSITIVE_BODY_MARKER_XYZ"
+		cases := []struct {
+			name        string
+			contentType string
+			body        string
+			wantStatus  int
+		}{
+			{
+				name:        "415 unsupported media type",
+				contentType: "text/plain",
+				body:        `{"secret":"` + secretBodyMarker + `"}`,
+				wantStatus:  http.StatusUnsupportedMediaType,
+			},
+			{
+				name:        "413 body too large",
+				contentType: "application/json",
+				body:        `{"secret":"` + secretBodyMarker + strings.Repeat("a", 400) + `"}`,
+				wantStatus:  http.StatusRequestEntityTooLarge,
+			},
+			{
+				name:        "400 validation error",
+				contentType: "application/json",
+				body:        `{"schemaVersion":99,"secret":"` + secretBodyMarker + `"}`,
+				wantStatus:  http.StatusBadRequest,
+			},
+		}
+
+		for _, tc := range cases {
+			t.Run(tc.name, func(t *testing.T) {
+				logBuf.Reset()
+				req := httptest.NewRequest(http.MethodPost, "/webhook", strings.NewReader(tc.body))
+				req.Header.Set("X-API-Key", testAPIKey)
+				req.Header.Set("Content-Type", tc.contentType)
+				rec := httptest.NewRecorder()
+				h.ServeHTTP(rec, req)
+
+				if rec.Code != tc.wantStatus {
+					t.Fatalf("status = %d, want %d (%s)", rec.Code, tc.wantStatus, rec.Body.String())
+				}
+				logOut := logBuf.String()
+				if !strings.Contains(logOut, `"level":"WARN"`) {
+					t.Errorf("expected WARN log, got: %s", logOut)
+				}
+				if strings.Contains(logOut, testAPIKey) {
+					t.Errorf("log leaked API key: %s", logOut)
+				}
+				if strings.Contains(logOut, secretBodyMarker) {
+					t.Errorf("log leaked request body: %s", logOut)
+				}
+			})
+		}
+	})
+}
+
+func TestUUIDCaseInsensitiveDeliveryIDAndNormalization(t *testing.T) {
+	ts, st := newTestServer(t, config.DefaultMaxBodyBytes)
+	client := noRedirectClient()
+
+	body := `{
+		"schemaVersion": 1,
+		"event": "usage_hook.test",
+		"syncId": "9F2C1B4A-8C3D-4E51-A210-6C0D8E4B2F11",
+		"trigger": "TEST",
+		"sentAt": "2026-12-01T21:35:00.120+06:00",
+		"device": {
+			"id": "7AC7D348-AB68-4240-A7AE-D0311DF64FCA",
+			"label": "atlas-4",
+			"androidSdk": 37,
+			"appVersion": "1.0.0"
+		}
+	}`
+
+	// Send mixed/lowercase X-UsageHook-Delivery-Id against uppercase JSON syncId.
+	req, _ := http.NewRequest(http.MethodPost, ts.URL+"/webhook", strings.NewReader(body))
+	req.Header.Set("X-API-Key", testAPIKey)
+	req.Header.Set("Content-Type", "application/json; charset=utf-8")
+	req.Header.Set("X-UsageHook-Delivery-Id", "9f2c1b4a-8c3d-4e51-a210-6c0d8e4b2f11")
+	resp, err := client.Do(req)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer resp.Body.Close()
+	raw, _ := io.ReadAll(resp.Body)
+	if resp.StatusCode != http.StatusOK {
+		t.Fatalf("status = %d, want 200 (%s)", resp.StatusCode, raw)
+	}
+
+	var storedSyncID, storedDeviceID string
+	if err := st.DB().QueryRow("SELECT sync_id, device_id FROM sync_deliveries").Scan(&storedSyncID, &storedDeviceID); err != nil {
+		t.Fatalf("query sync_deliveries: %v", err)
+	}
+	if storedSyncID != "9f2c1b4a-8c3d-4e51-a210-6c0d8e4b2f11" {
+		t.Errorf("stored sync_id = %q, want lowercase", storedSyncID)
+	}
+	if storedDeviceID != "7ac7d348-ab68-4240-a7ae-d0311df64fca" {
+		t.Errorf("stored device_id = %q, want lowercase", storedDeviceID)
+	}
+
+	// Replaying with uppercase header should match normalized lowercase sync_id and deduplicate.
+	req2, _ := http.NewRequest(http.MethodPost, ts.URL+"/webhook", strings.NewReader(body))
+	req2.Header.Set("X-API-Key", testAPIKey)
+	req2.Header.Set("Content-Type", "application/json; charset=utf-8")
+	req2.Header.Set("X-UsageHook-Delivery-Id", "9F2C1B4A-8C3D-4E51-A210-6C0D8E4B2F11")
+	resp2, err := client.Do(req2)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer resp2.Body.Close()
+	raw2, _ := io.ReadAll(resp2.Body)
+	if resp2.StatusCode != http.StatusOK {
+		t.Fatalf("replay status = %d, want 200 (%s)", resp2.StatusCode, raw2)
+	}
+	var parsed map[string]any
+	if err := json.Unmarshal(raw2, &parsed); err != nil || parsed["duplicate"] != true {
+		t.Fatalf("expected duplicate=true on replay, got %s", raw2)
 	}
 }

@@ -89,6 +89,9 @@ CREATE INDEX IF NOT EXISTS idx_daily_app_usage_launchable
 CREATE INDEX IF NOT EXISTS idx_sync_deliveries_device_received
     ON sync_deliveries (device_id, received_epoch_ms DESC);
 
+CREATE INDEX IF NOT EXISTS idx_sync_deliveries_device_event_received
+    ON sync_deliveries (device_id, event, received_epoch_ms DESC);
+
 CREATE INDEX IF NOT EXISTS idx_sync_deliveries_received
     ON sync_deliveries (received_epoch_ms DESC);
 
@@ -170,7 +173,12 @@ SELECT
     COALESCE(u.finalized_days, 0) AS finalized_days,
     u.earliest_date,
     u.latest_date,
-    COALESCE(dc.total_deliveries, 0) AS total_deliveries
+    COALESCE(dc.total_deliveries, 0) AS total_deliveries,
+    lus.sync_id AS last_usage_sync_id,
+    lus.trigger AS last_usage_sync_trigger,
+    lus.sent_at AS last_usage_sync_sent_at,
+    lus.received_epoch_ms AS last_usage_sync_received_ms,
+    CAST(lus.received_epoch_ms / 1000 AS INTEGER) AS last_usage_sync_received_sec
 FROM devices d
 LEFT JOIN sync_deliveries sd ON sd.sync_id = d.last_sync_id
 LEFT JOIN (
@@ -189,4 +197,27 @@ LEFT JOIN (
         COUNT(*) AS total_deliveries
     FROM sync_deliveries
     GROUP BY device_id
-) dc ON dc.device_id = d.device_id;
+) dc ON dc.device_id = d.device_id
+LEFT JOIN (
+    SELECT
+        device_id,
+        sync_id,
+        trigger,
+        sent_at,
+        received_epoch_ms
+    FROM (
+        SELECT
+            device_id,
+            sync_id,
+            trigger,
+            sent_at,
+            received_epoch_ms,
+            ROW_NUMBER() OVER (
+                PARTITION BY device_id
+                ORDER BY received_epoch_ms DESC, rowid DESC
+            ) AS rn
+        FROM sync_deliveries
+        WHERE event = 'usage_hook.sync'
+    )
+    WHERE rn = 1
+) lus ON lus.device_id = d.device_id;

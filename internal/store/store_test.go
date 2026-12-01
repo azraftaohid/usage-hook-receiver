@@ -7,6 +7,7 @@ import (
 	"path/filepath"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/azraftaohid/usage-hook-receiver/internal/payload"
 )
@@ -118,8 +119,8 @@ func TestOpenPragmasPermissionsAndReadOnlyAccess(t *testing.T) {
 		t.Errorf("db file perm = %o, want 0644", perm)
 	}
 
-	// Verify PRAGMAs.
-	var fk, busy, syncMode int
+	// Verify PRAGMAs (DELETE mode uses synchronous=FULL (2), temp_store=MEMORY (2)).
+	var fk, busy, syncMode, tempStore int
 	var journal string
 	if err := st.DB().QueryRowContext(ctx, "PRAGMA foreign_keys").Scan(&fk); err != nil || fk != 1 {
 		t.Fatalf("foreign_keys = %d (err=%v), want 1", fk, err)
@@ -127,8 +128,11 @@ func TestOpenPragmasPermissionsAndReadOnlyAccess(t *testing.T) {
 	if err := st.DB().QueryRowContext(ctx, "PRAGMA busy_timeout").Scan(&busy); err != nil || busy != 5000 {
 		t.Fatalf("busy_timeout = %d (err=%v), want 5000", busy, err)
 	}
-	if err := st.DB().QueryRowContext(ctx, "PRAGMA synchronous").Scan(&syncMode); err != nil || syncMode != 1 {
-		t.Fatalf("synchronous = %d (err=%v), want 1 (NORMAL)", syncMode, err)
+	if err := st.DB().QueryRowContext(ctx, "PRAGMA synchronous").Scan(&syncMode); err != nil || syncMode != 2 {
+		t.Fatalf("synchronous = %d (err=%v), want 2 (FULL)", syncMode, err)
+	}
+	if err := st.DB().QueryRowContext(ctx, "PRAGMA temp_store").Scan(&tempStore); err != nil || tempStore != 2 {
+		t.Fatalf("temp_store = %d (err=%v), want 2 (MEMORY)", tempStore, err)
 	}
 	if err := st.DB().QueryRowContext(ctx, "PRAGMA journal_mode").Scan(&journal); err != nil || !strings.EqualFold(journal, "delete") {
 		t.Fatalf("journal_mode = %q (err=%v), want delete", journal, err)
@@ -453,5 +457,329 @@ func TestDSTEmptyDaysTestEventDedupeAndViews(t *testing.T) {
 		stTracked != 3 || stFinalized != 3 || stEarliest != "2026-03-08" || stLatest != "2026-11-01" || stDeliveries != 3 {
 		t.Errorf("unexpected v_device_sync_status: label=%q sdk=%d ver=%q tz=%q event=%q trigger=%q tracked=%d final=%d earliest=%q latest=%q deliveries=%d",
 			stLabel, stSDK, stAppVer, stTZ, stEvent, stTrigger, stTracked, stFinalized, stEarliest, stLatest, stDeliveries)
+	}
+}
+
+func TestPerConnectionPragmasSurviveConnectionRecreationAndJournalModes(t *testing.T) {
+	ctx := context.Background()
+
+	cases := []struct {
+		journalMode string
+		wantSync    int // 2 = FULL, 1 = NORMAL
+	}{
+		{journalMode: "DELETE", wantSync: 2},
+		{journalMode: "TRUNCATE", wantSync: 2},
+		{journalMode: "WAL", wantSync: 1},
+	}
+
+	assertPragmas := func(t *testing.T, db *sql.DB, wantSync int, wantJournal string) {
+		t.Helper()
+		var fk, busy, syncMode, tempStore int
+		var journal string
+		if err := db.QueryRowContext(ctx, "PRAGMA foreign_keys").Scan(&fk); err != nil || fk != 1 {
+			t.Fatalf("foreign_keys = %d (err=%v), want 1", fk, err)
+		}
+		if err := db.QueryRowContext(ctx, "PRAGMA busy_timeout").Scan(&busy); err != nil || busy != 5000 {
+			t.Fatalf("busy_timeout = %d (err=%v), want 5000", busy, err)
+		}
+		if err := db.QueryRowContext(ctx, "PRAGMA synchronous").Scan(&syncMode); err != nil || syncMode != wantSync {
+			t.Fatalf("synchronous = %d (err=%v), want %d", syncMode, err, wantSync)
+		}
+		if err := db.QueryRowContext(ctx, "PRAGMA temp_store").Scan(&tempStore); err != nil || tempStore != 2 {
+			t.Fatalf("temp_store = %d (err=%v), want 2 (MEMORY)", tempStore, err)
+		}
+		if err := db.QueryRowContext(ctx, "PRAGMA journal_mode").Scan(&journal); err != nil || !strings.EqualFold(journal, wantJournal) {
+			t.Fatalf("journal_mode = %q (err=%v), want %s", journal, err, wantJournal)
+		}
+	}
+
+	for _, tc := range cases {
+		t.Run(tc.journalMode, func(t *testing.T) {
+			dbPath := filepath.Join(t.TempDir(), "usage-hook.db")
+			st, err := Open(ctx, dbPath, tc.journalMode)
+			if err != nil {
+				t.Fatalf("Open(%s): %v", tc.journalMode, err)
+			}
+			defer st.Close()
+
+			assertPragmas(t, st.DB(), tc.wantSync, tc.journalMode)
+
+			// 1. Trigger a context cancellation mid-query so the driver interrupts/replaces the connection.
+			cancelCtx, cancel := context.WithTimeout(ctx, 10*time.Millisecond)
+			defer cancel()
+			var dummy int
+			_ = st.DB().QueryRowContext(cancelCtx, `
+				WITH RECURSIVE cnt(x) AS (
+					SELECT 1
+					UNION ALL
+					SELECT x + 1 FROM cnt WHERE x < 100000000
+				)
+				SELECT COUNT(*) FROM cnt`).Scan(&dummy)
+
+			assertPragmas(t, st.DB(), tc.wantSync, tc.journalMode)
+
+			// 2. Also force pool eviction (SetMaxIdleConns(0)) to guarantee a brand-new SQLite connection is opened.
+			st.DB().SetMaxIdleConns(0)
+			if err := st.Ping(ctx); err != nil {
+				t.Fatalf("Ping after idle eviction: %v", err)
+			}
+			assertPragmas(t, st.DB(), tc.wantSync, tc.journalMode)
+		})
+	}
+}
+
+func TestFileURIAndExistingDirectoryPermissions(t *testing.T) {
+	ctx := context.Background()
+
+	t.Run("file URI opens cleanly without creating literal file: directory", func(t *testing.T) {
+		workDir := t.TempDir()
+		origWD, err := os.Getwd()
+		if err != nil {
+			t.Fatalf("Getwd: %v", err)
+		}
+		if err := os.Chdir(workDir); err != nil {
+			t.Fatalf("Chdir: %v", err)
+		}
+		t.Cleanup(func() { _ = os.Chdir(origWD) })
+
+		targetDir := filepath.Join(workDir, "uri-sub")
+		targetFile := filepath.Join(targetDir, "usage-hook.db")
+		uri := "file:" + targetFile + "?cache=shared"
+
+		st, err := Open(ctx, uri, "DELETE")
+		if err != nil {
+			t.Fatalf("Open(%q): %v", uri, err)
+		}
+		defer st.Close()
+
+		if err := st.Ping(ctx); err != nil {
+			t.Fatalf("Ping: %v", err)
+		}
+		if _, err := os.Stat(targetFile); err != nil {
+			t.Fatalf("expected DB file at %q: %v", targetFile, err)
+		}
+		// Ensure no literal "./file:..." directory was created in CWD.
+		entries, err := os.ReadDir(workDir)
+		if err != nil {
+			t.Fatalf("ReadDir: %v", err)
+		}
+		for _, e := range entries {
+			if strings.HasPrefix(e.Name(), "file:") {
+				t.Fatalf("unexpected literal file: entry created: %q", e.Name())
+			}
+		}
+	})
+
+	t.Run("in-memory URI does not create files", func(t *testing.T) {
+		st, err := Open(ctx, "file:memtest_usagehook?mode=memory&cache=shared", "DELETE")
+		if err != nil {
+			t.Fatalf("Open in-memory URI: %v", err)
+		}
+		defer st.Close()
+		if err := st.Ping(ctx); err != nil {
+			t.Fatalf("Ping: %v", err)
+		}
+	})
+
+	t.Run("pre-existing parent directory permissions are preserved", func(t *testing.T) {
+		existingDir := filepath.Join(t.TempDir(), "preexisting")
+		if err := os.MkdirAll(existingDir, 0o770); err != nil {
+			t.Fatalf("MkdirAll: %v", err)
+		}
+		if err := os.Chmod(existingDir, 0o770); err != nil {
+			t.Fatalf("Chmod: %v", err)
+		}
+
+		dbPath := filepath.Join(existingDir, "usage-hook.db")
+		st, err := Open(ctx, dbPath, "DELETE")
+		if err != nil {
+			t.Fatalf("Open: %v", err)
+		}
+		defer st.Close()
+
+		dirInfo, err := os.Stat(existingDir)
+		if err != nil {
+			t.Fatalf("Stat existing dir: %v", err)
+		}
+		if perm := dirInfo.Mode().Perm(); perm != 0o770 {
+			t.Errorf("pre-existing dir perm modified to %o, want 0770 untouched", perm)
+		}
+		fileInfo, err := os.Stat(dbPath)
+		if err != nil {
+			t.Fatalf("Stat db file: %v", err)
+		}
+		if perm := fileInfo.Mode().Perm(); perm != 0o644 {
+			t.Errorf("new db file perm = %o, want 0644", perm)
+		}
+	})
+}
+
+func TestFinalizedMergeHardening(t *testing.T) {
+	ctx := context.Background()
+	st := openTestStore(t)
+
+	t.Run("finalized events is immutable against newer BACKFILL events", func(t *testing.T) {
+		initial := makeDay(t, "2026-11-28", "2026-11-28T00:00+06:00", "2026-11-29T00:00+06:00", true, "events", 7_200_000, 5_000_000, 50, 30,
+			makeApp(t, "com.example.full", "Full Day App", 5_000_000, 12, "2026-11-28T23:30+06:00", true),
+		)
+		res, err := st.IngestSync(ctx, makeSyncEnv(t, "10000000-0000-4000-8000-000000000001", "AUTO", "2026-11-29T01:00+06:00", "Asia/Dhaka", "atlas-4", "1.0.0", 37, initial))
+		if err != nil || res.DaysApplied != 1 {
+			t.Fatalf("initial finalized events ingest: res=%+v err=%v", res, err)
+		}
+
+		// Later BACKFILL near Android's 3-7 day retention boundary emits partially pruned data still tagged "events".
+		prunedBackfill := makeDay(t, "2026-11-28", "2026-11-28T00:00+06:00", "2026-11-29T00:00+06:00", true, "events", 600_000, 300_000, 4, 2,
+			makeApp(t, "com.example.full", "Full Day App", 300_000, 1, "2026-11-28T23:30+06:00", true),
+		)
+		res, err = st.IngestSync(ctx, makeSyncEnv(t, "10000000-0000-4000-8000-000000000002", "BACKFILL", "2026-12-03T12:00+06:00", "Asia/Dhaka", "atlas-4", "1.0.0", 37, prunedBackfill))
+		if err != nil || res.DaysApplied != 0 || res.DaysSkipped != 1 {
+			t.Fatalf("pruned backfill should be skipped: res=%+v err=%v", res, err)
+		}
+
+		var screenMs, fgMs int64
+		if err := st.DB().QueryRowContext(ctx, "SELECT total_screen_on_ms, total_app_foreground_ms FROM daily_usage WHERE device_id = ? AND date = '2026-11-28'", testDeviceID).Scan(&screenMs, &fgMs); err != nil {
+			t.Fatalf("query stored day: %v", err)
+		}
+		if screenMs != 7_200_000 || fgMs != 5_000_000 {
+			t.Errorf("stored finalized events overwritten: got (%d, %d), want (7200000, 5000000)", screenMs, fgMs)
+		}
+	})
+
+	t.Run("finalized daily_stats rejects delayed older snapshot even with larger windowEndEpochMs", func(t *testing.T) {
+		// Newer snapshot sent from Asia/Dhaka (+06:00 -> earlier UTC midnight).
+		newerEast := makeDay(t, "2026-11-10", "2026-11-10T00:00+06:00", "2026-11-11T00:00+06:00", true, "daily_stats", 0, 4_000_000, 0, 0,
+			makeApp(t, "com.example.east", "East App", 4_000_000, 0, "2026-11-10T22:00+06:00", true),
+		)
+		res, err := st.IngestSync(ctx, makeSyncEnv(t, "20000000-0000-4000-8000-000000000001", "BACKFILL", "2026-12-01T12:00+06:00", "Asia/Dhaka", "atlas-4", "1.0.0", 37, newerEast))
+		if err != nil || res.DaysApplied != 1 {
+			t.Fatalf("ingest newer daily_stats: res=%+v err=%v", res, err)
+		}
+
+		// Delayed older snapshot from America/Los_Angeles (-08:00 -> 14h larger UTC windowEndEpochMs, but earlier sentAt).
+		olderWest := makeDay(t, "2026-11-10", "2026-11-10T00:00-08:00", "2026-11-11T00:00-08:00", true, "daily_stats", 0, 1_000_000, 0, 0,
+			makeApp(t, "com.example.west", "West App", 1_000_000, 0, "2026-11-10T22:00-08:00", true),
+		)
+		res, err = st.IngestSync(ctx, makeSyncEnv(t, "20000000-0000-4000-8000-000000000002", "BACKFILL", "2026-11-20T12:00-08:00", "America/Los_Angeles", "atlas-4", "1.0.0", 37, olderWest))
+		if err != nil || res.DaysApplied != 0 || res.DaysSkipped != 1 {
+			t.Fatalf("delayed older daily_stats should be skipped: res=%+v err=%v", res, err)
+		}
+
+		var fgMs int64
+		if err := st.DB().QueryRowContext(ctx, "SELECT total_app_foreground_ms FROM daily_usage WHERE device_id = ? AND date = '2026-11-10'", testDeviceID).Scan(&fgMs); err != nil {
+			t.Fatalf("query stored day: %v", err)
+		}
+		if fgMs != 4_000_000 {
+			t.Errorf("stored daily_stats overwritten by older request: fgMs=%d, want 4000000", fgMs)
+		}
+
+		// A genuinely newer daily_stats (newer sentAt, even with smaller windowEndEpochMs) is allowed.
+		newerAgain := makeDay(t, "2026-11-10", "2026-11-10T00:00+09:00", "2026-11-11T00:00+09:00", true, "daily_stats", 0, 4_500_000, 0, 0,
+			makeApp(t, "com.example.east", "East App", 4_500_000, 0, "2026-11-10T22:00+09:00", true),
+		)
+		res, err = st.IngestSync(ctx, makeSyncEnv(t, "20000000-0000-4000-8000-000000000003", "BACKFILL", "2026-12-02T12:00+09:00", "Asia/Tokyo", "atlas-4", "1.0.0", 37, newerAgain))
+		if err != nil || res.DaysApplied != 1 {
+			t.Fatalf("newer daily_stats should apply: res=%+v err=%v", res, err)
+		}
+	})
+}
+
+func TestDeviceSyncStatusSeparatesTestPingsFromUsageSync(t *testing.T) {
+	ctx := context.Background()
+	st := openTestStore(t)
+
+	currentTime := time.Date(2026, 12, 1, 10, 0, 0, 0, time.UTC)
+	st.now = func() time.Time { return currentTime }
+
+	// 1. Device receives only a usage_hook.test ping: last_usage_sync_* columns must be NULL.
+	_, test1SentMs, _ := payload.ParseISOOffsetDateTime("2026-12-01T10:00:00Z")
+	if _, err := st.IngestTest(ctx, &payload.Envelope{
+		SchemaVersion: 1,
+		Event:         payload.EventTest,
+		SyncID:        "30000000-0000-4000-8000-000000000001",
+		Trigger:       payload.TriggerTest,
+		SentAt:        "2026-12-01T10:00:00Z",
+		SentEpochMs:   test1SentMs,
+		Device:        payload.Device{ID: testDeviceID, Label: "atlas-4", AndroidSDK: 37, AppVersion: "1.0.0"},
+	}); err != nil {
+		t.Fatalf("first IngestTest: %v", err)
+	}
+
+	var (
+		lastEvent              string
+		lastReceivedMs         int64
+		usageSyncID            sql.NullString
+		usageSyncTrigger       sql.NullString
+		usageSyncSentAt        sql.NullString
+		usageSyncReceivedMs    sql.NullInt64
+		usageSyncReceivedSec   sql.NullInt64
+	)
+	queryStatus := func() {
+		t.Helper()
+		err := st.DB().QueryRowContext(ctx, `
+			SELECT last_event, last_received_epoch_ms,
+			       last_usage_sync_id, last_usage_sync_trigger, last_usage_sync_sent_at,
+			       last_usage_sync_received_ms, last_usage_sync_received_sec
+			FROM v_device_sync_status
+			WHERE device_id = ?`, testDeviceID,
+		).Scan(&lastEvent, &lastReceivedMs, &usageSyncID, &usageSyncTrigger, &usageSyncSentAt, &usageSyncReceivedMs, &usageSyncReceivedSec)
+		if err != nil {
+			t.Fatalf("query v_device_sync_status: %v", err)
+		}
+	}
+
+	queryStatus()
+	if lastEvent != payload.EventTest {
+		t.Errorf("last_event = %q, want usage_hook.test", lastEvent)
+	}
+	if usageSyncID.Valid || usageSyncTrigger.Valid || usageSyncSentAt.Valid || usageSyncReceivedMs.Valid || usageSyncReceivedSec.Valid {
+		t.Fatalf("expected all last_usage_sync_* columns to be NULL after test-only ping, got id=%v trig=%v sent=%v ms=%v sec=%v",
+			usageSyncID, usageSyncTrigger, usageSyncSentAt, usageSyncReceivedMs, usageSyncReceivedSec)
+	}
+
+	// 2. Real usage_hook.sync arrives at 11:00.
+	currentTime = time.Date(2026, 12, 1, 11, 0, 0, 0, time.UTC)
+	syncReceivedMs := currentTime.UnixMilli()
+	syncID := "30000000-0000-4000-8000-000000000002"
+	day := makeDay(t, "2026-12-01", "2026-12-01T00:00Z", "2026-12-01T11:00Z", false, "events", 60000, 30000, 2, 1)
+	if _, err := st.IngestSync(ctx, makeSyncEnv(t, syncID, "AUTO", "2026-12-01T10:59:55Z", "UTC", "atlas-4", "1.0.0", 37, day)); err != nil {
+		t.Fatalf("IngestSync: %v", err)
+	}
+
+	queryStatus()
+	if !usageSyncID.Valid || usageSyncID.String != syncID ||
+		!usageSyncTrigger.Valid || usageSyncTrigger.String != "AUTO" ||
+		!usageSyncSentAt.Valid || usageSyncSentAt.String != "2026-12-01T10:59:55Z" ||
+		!usageSyncReceivedMs.Valid || usageSyncReceivedMs.Int64 != syncReceivedMs ||
+		!usageSyncReceivedSec.Valid || usageSyncReceivedSec.Int64 != syncReceivedMs/1000 {
+		t.Fatalf("unexpected last_usage_sync_* after sync: id=%v trig=%v sent=%v ms=%v sec=%v",
+			usageSyncID, usageSyncTrigger, usageSyncSentAt, usageSyncReceivedMs, usageSyncReceivedSec)
+	}
+
+	// 3. Subsequent usage_hook.test arrives at 14:00: last_received_epoch_ms advances,
+	//    but last_usage_sync_received_ms MUST stay unchanged at 11:00.
+	currentTime = time.Date(2026, 12, 1, 14, 0, 0, 0, time.UTC)
+	test2ReceivedMs := currentTime.UnixMilli()
+	_, test2SentMs, _ := payload.ParseISOOffsetDateTime("2026-12-01T14:00:00Z")
+	if _, err := st.IngestTest(ctx, &payload.Envelope{
+		SchemaVersion: 1,
+		Event:         payload.EventTest,
+		SyncID:        "30000000-0000-4000-8000-000000000003",
+		Trigger:       payload.TriggerTest,
+		SentAt:        "2026-12-01T14:00:00Z",
+		SentEpochMs:   test2SentMs,
+		Device:        payload.Device{ID: testDeviceID, Label: "atlas-4", AndroidSDK: 37, AppVersion: "1.0.0"},
+	}); err != nil {
+		t.Fatalf("second IngestTest: %v", err)
+	}
+
+	queryStatus()
+	if lastEvent != payload.EventTest || lastReceivedMs != test2ReceivedMs {
+		t.Errorf("last_event/last_received_epoch_ms = (%q, %d), want (usage_hook.test, %d)", lastEvent, lastReceivedMs, test2ReceivedMs)
+	}
+	if !usageSyncID.Valid || usageSyncID.String != syncID ||
+		!usageSyncReceivedMs.Valid || usageSyncReceivedMs.Int64 != syncReceivedMs ||
+		!usageSyncReceivedSec.Valid || usageSyncReceivedSec.Int64 != syncReceivedMs/1000 {
+		t.Errorf("test ping masked last_usage_sync_*: got id=%v ms=%v sec=%v, want id=%q ms=%d",
+			usageSyncID, usageSyncReceivedMs, usageSyncReceivedSec, syncID, syncReceivedMs)
 	}
 }

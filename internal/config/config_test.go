@@ -25,6 +25,21 @@ func TestLoadFromEnvValidationAndDefaults(t *testing.T) {
 		}
 	})
 
+	t.Run("trims leading and trailing whitespace from API_KEY", func(t *testing.T) {
+		cfg, err := Load(func(k string) string {
+			if k == "API_KEY" {
+				return "  \t super-secret-key \r\n "
+			}
+			return ""
+		})
+		if err != nil {
+			t.Fatalf("unexpected error: %v", err)
+		}
+		if cfg.APIKey != "super-secret-key" {
+			t.Errorf("APIKey = %q, want %q", cfg.APIKey, "super-secret-key")
+		}
+	})
+
 	t.Run("defaults applied with valid API_KEY", func(t *testing.T) {
 		cfg, err := Load(func(k string) string {
 			if k == "API_KEY" {

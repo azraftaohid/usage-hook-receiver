@@ -107,6 +107,7 @@ When placing Nginx, Caddy, Traefik, or Cloudflare in front of `usage-hook-receiv
 1. Configure the Android app with the **exact final scheme (`https://`) and exact path** (e.g., `/webhook`, with no missing/extra trailing slash).
 2. Ensure your proxy does **not** issue `301`/`302`/`307`/`308` redirects (for example, avoid trailing-slash rewrite rules or `http -> https` redirects on the URL configured in the app).
 3. Ensure proxy body size limits allow at least `2m` (e.g. `client_max_body_size 2m;` in Nginx).
+4. If your reverse proxy runs on the **host** rather than on the `monitoring` Docker network, uncomment the `127.0.0.1:8080:8080` port mapping in `docker-compose.yml` and proxy to `127.0.0.1:8080`.
 
 Example Caddy snippet:
 ```caddyfile
@@ -155,7 +156,8 @@ In Grafana, go to **Connections → Data sources → Add data source → SQLite*
 
 - **Name:** `Usage Hook SQLite` (or any name you prefer)
 - **Path:** `/var/lib/grafana/usage-hook/usage-hook.db`
-- **Path Options:** `mode=ro`
+- **Path Options:** `mode=ro&_pragma=busy_timeout(5000)`
+  - Sets a 5-second SQLite busy timeout so concurrent Grafana reads during `DELETE`-mode commits wait cleanly instead of failing with `SQLITE_BUSY` (`database is locked`). Use `_pragma=busy_timeout(5000)` for modern `modernc.org/sqlite`-based `frser-sqlite-datasource` v3+ builds (or `_busy_timeout=5000` on older builds).
   - **Important:** Do **not** set `immutable=1`, or SQLite will cache the initial file snapshot and miss newly synced days.
 - Click **Save & test** — you should see a green confirmation.
 
@@ -178,7 +180,7 @@ The dashboard includes:
 If you also want to build custom panels, three Grafana-friendly views are maintained automatically:
 - `v_daily_usage` — Daily totals joined with current `device_label`, exposing `time_sec`, `screen_on_min`/`screen_on_hours`, `app_foreground_min`/`app_foreground_hours`, and `NULL` for `screen_on_ms`, `screen_on_min`, `screen_on_hours`, `screen_on_count`, and `unlock_count` on `daily_stats` fallback days.
 - `v_daily_app_usage` — Per-app daily usage joined with `devices` and `daily_usage`, exposing `time_sec`, `is_launchable`, `foreground_min`/`foreground_hours`, and `NULL`-safe `launch_count`.
-- `v_device_sync_status` — Latest delivery metadata, device info, `tracked_days`, `finalized_days`, `earliest_date`, `latest_date`, and `total_deliveries` per device.
+- `v_device_sync_status` — Latest delivery metadata, latest `usage_hook.sync` metadata (`last_usage_sync_*`, unaffected by `usage_hook.test` pings), device info, `tracked_days`, `finalized_days`, `earliest_date`, `latest_date`, and `total_deliveries` per device.
 
 ---
 

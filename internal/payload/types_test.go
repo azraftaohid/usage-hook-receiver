@@ -194,4 +194,30 @@ func TestParseAndValidateForwardCompatibilityAndErrors(t *testing.T) {
 			t.Fatal("expected error for daily_stats with isFinal=false")
 		}
 	})
+
+	t.Run("normalizes uppercase UUIDs to lowercase", func(t *testing.T) {
+		raw := `{
+			"schemaVersion": 1,
+			"event": "usage_hook.test",
+			"syncId": "9F2C1B4A-8C3D-4E51-A210-6C0D8E4B2F11",
+			"trigger": "TEST",
+			"sentAt": "2026-12-01T21:35:00.120+06:00",
+			"device": {
+				"id": "7AC7D348-AB68-4240-A7AE-D0311DF64FCA",
+				"label": "atlas-4",
+				"androidSdk": 37,
+				"appVersion": "1.0.0"
+			}
+		}`
+		env, err := ParseAndValidate([]byte(raw))
+		if err != nil {
+			t.Fatalf("unexpected error: %v", err)
+		}
+		if env.SyncID != "9f2c1b4a-8c3d-4e51-a210-6c0d8e4b2f11" {
+			t.Errorf("SyncID = %q, want lowercase", env.SyncID)
+		}
+		if env.Device.ID != "7ac7d348-ab68-4240-a7ae-d0311df64fca" {
+			t.Errorf("Device.ID = %q, want lowercase", env.Device.ID)
+		}
+	})
 }

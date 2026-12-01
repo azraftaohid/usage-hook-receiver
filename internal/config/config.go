@@ -37,8 +37,8 @@ func LoadFromEnv() (Config, error) {
 
 // Load parses and validates configuration using the supplied lookup function.
 func Load(getenv func(string) string) (Config, error) {
-	apiKey := getenv("API_KEY")
-	if strings.TrimSpace(apiKey) == "" {
+	apiKey := strings.TrimSpace(getenv("API_KEY"))
+	if apiKey == "" {
 		return Config{}, errors.New("API_KEY environment variable is required and must not be empty")
 	}
 
