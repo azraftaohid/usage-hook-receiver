@@ -6,11 +6,17 @@ services:
     container_name: usage-hook-receiver
     restart: unless-stopped
     stop_grace_period: 15s
+    user: "${PUID:-65532}:${PGID:-65532}"
     read_only: true
     cap_drop:
       - ALL
     security_opt:
       - no-new-privileges:true
+    deploy:
+      resources:
+        limits:
+          cpus: "0.5"
+          memory: 256M
     env_file:
       - .env
     volumes:

@@ -36,11 +36,11 @@ It implements **Usage Hook Webhook Specification v1** with idempotent day-level 
    openssl rand -hex 32
    ```
 
-3. **Prepare the `./data` directory** so the non-root container user (UID `65532`, distroless `nonroot`) can write to it while external containers (such as Grafana UID `472`) can read it:
+3. **Prepare the `./data` directory** so the non-root container user (defaults to UID/GID `65532:65532`, distroless `nonroot`, overridable via `PUID`/`PGID` in `.env` or `user:` in `docker-compose.yml`) can write to it while external containers (such as Grafana UID `472`) can read it:
 
    ```bash
    mkdir -p data
-   sudo chown 65532:65532 data
+   sudo chown 65532:65532 data   # replace with your PUID:PGID if customized in .env
    chmod 0755 data
    ```
 
@@ -76,6 +76,15 @@ It implements **Usage Hook Webhook Specification v1** with idempotent day-level 
 | `MAX_BODY_BYTES` | No | `2097152` (2 MiB) | Maximum request body size in bytes; larger payloads receive `413`. |
 | `SQLITE_JOURNAL_MODE` | No | `DELETE` | SQLite journal mode (`DELETE`, `TRUNCATE`, or `WAL`). Keep `DELETE` (default) when mounting `./data` read-only into Grafana. |
 | `LOG_LEVEL` | No | `info` | Structured JSON log level (`debug`, `info`, `warn`, `error`). |
+| `PUID` / `PGID` | No | `65532` | Optional Docker Compose UID/GID (`user: "${PUID:-65532}:${PGID:-65532}"`). Must match a user/group with write access to `./data`. |
+
+### Container Hardening & Resource Limits
+
+`docker-compose.yml` enables the following runtime restrictions out of the box:
+- **`user` (`${PUID:-65532}:${PGID:-65532}`):** Runs as an arbitrary non-root numeric UID/GID without needing an `/etc/passwd` entry (binary is static `CGO_ENABLED=0` and `/app/receiver` is world-executable). Set `PUID`/`PGID` in `.env` to match your host service account if preferred; keep `./data` world-readable (`0755`) so Grafana can mount it `:ro`.
+- **`read_only: true`:** Mounts the container root filesystem read-only; only the `/data` bind mount is writable, and SQLite runs with `PRAGMA temp_store = MEMORY` so no writable `/tmp` is required.
+- **`cap_drop: [ALL]` & `security_opt: [no-new-privileges:true]`:** Drops all Linux capabilities (the HTTP server binds unprivileged port `8080`) and blocks privilege escalation.
+- **`deploy.resources.limits` (`cpus`, `memory`):** Caps CPU and RAM usage (enforced natively by Docker Compose v2). Go 1.26 automatically aligns `GOMAXPROCS` to container CPU quotas; tune `cpus`/`memory` in `docker-compose.yml` if you raise `MAX_BODY_BYTES` substantially.
 
 ---
 
