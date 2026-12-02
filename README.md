@@ -2,8 +2,6 @@
 
 A lightweight, webhook receiver and SQLite ingestion service for the [Usage Hook](github.com/azraftaohid/usage-hook-android) Android screen-time app written in [Go](https://go.dev). It comes with a ready-made [Grafana dashboard](grafana/dashboard.json).
 
----
-
 ## Quick Start (Docker Compose)
 
 1. **Clone the repository and create `.env`:**
@@ -22,7 +20,7 @@ A lightweight, webhook receiver and SQLite ingestion service for the [Usage Hook
 
 Set it in `.env` as `API_KEY`.
 
-3. **Prepare the `./data` directory**
+1. **Prepare the `./data` directory**
 
    ```bash
    mkdir -p data
@@ -32,20 +30,18 @@ Set it in `.env` as `API_KEY`.
 
 If you changed `PUID`/`PGID` in `.env`, use those values instead of `65532`.
 
-4. **Build and start the service:**
+1. **Build and start the service:**
 
    ```bash
    docker compose up -d --build
    ```
 
-5. **Verify health:**
+2. **Verify health:**
 
    ```bash
    docker compose ps
    docker exec usage-hook-receiver /app/receiver -healthcheck && echo "healthy"
    ```
-
----
 
 ## Connect the Android app
 
@@ -55,8 +51,6 @@ In Usage Hook, add a webhook with:
 - **Custom header:** `X-API-Key` = your `API_KEY`
 
 Tap **Test** to confirm it connects, then **Sync Now** or **Backfill**.
-
----
 
 ## Environment Variables
 
@@ -73,22 +67,20 @@ Tap **Test** to confirm it connects, then **Sync Now** or **Backfill**.
 
 The container is locked down by default (non-root, read-only filesystem, no extra privileges, CPU and memory limits). If you raise `MAX_BODY_BYTES` a lot, adjust the limits in `docker-compose.yml`.
 
----
-
 ## HTTP Endpoints
 
 ### `GET /health`
+
 - Unauthenticated readiness probe.
 - Pings SQLite (`SELECT 1`).
 - Returns `200 {"status":"ok"}` when ready, or `503 {"error":"database unavailable"}`.
 
 ### `POST /webhook` (or configured `WEBHOOK_PATH`)
+
 - Requires header `X-API-Key: <API_KEY>` (`401` on missing/invalid key).
 - Requires `Content-Type: application/json` with optional parameters such as `; charset=utf-8` (`415` otherwise).
 - Returns `405` for non-`POST` methods, `413` if body exceeds `MAX_BODY_BYTES`, `400` on schema/validation errors, `404` on any unmatched path.
 - Never returns `3xx` redirects.
-
----
 
 ## Reverse Proxy
 
@@ -119,8 +111,6 @@ location = /webhook {
     proxy_set_header X-Forwarded-For $proxy_add_x_forwarded_for;
 }
 ```
-
----
 
 ## Grafana Setup & Dashboard Import
 
@@ -159,8 +149,6 @@ In Grafana, go to **Connections → Data sources → Add data source → SQLite*
 2. Click **Upload dashboard JSON file** and select `grafana/dashboard.json` from this repository (or paste its contents).
 3. When prompted for **Usage Hook SQLite**, select the `frser-sqlite-datasource` data source you created in Step 2.
 4. Click **Import**.
-
----
 
 ## Development & Testing
 
