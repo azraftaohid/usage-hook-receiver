@@ -2,6 +2,12 @@
 
 A lightweight, webhook receiver and SQLite ingestion service for the [Usage Hook](github.com/azraftaohid/usage-hook-android) Android screen-time app written in [Go](https://go.dev). It comes with a ready-made [Grafana dashboard](grafana/dashboard.json).
 
+## Screenshots
+
+<p align="center">
+  <img src="docs/screenshots/grafana-dashboard.png" alt="Grafana Dashboard" width="750" />
+</p>
+
 ## Quick Start (Docker Compose)
 
 1. **Clone the repository and create `.env`:**
